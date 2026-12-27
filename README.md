@@ -10,7 +10,7 @@ Prompt tokens run in from the left, and written tokens come out on the right. Th
 
 ## Install
 
-You need a Mac with Apple silicon and oMLX. With [Go](https://go.dev/dl/) 1.26 or newer:
+You need a Mac with Apple silicon and oMLX. With [Go](https://go.dev/dl/) 1.27 or newer:
 
 ```bash
 go install github.com/CharlesJUDITH/omlxtop@latest
