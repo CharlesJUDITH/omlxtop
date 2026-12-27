@@ -191,6 +191,14 @@ type line struct {
 	Status   *omlx.Status   `json:"status,omitempty"`
 	Mac      *mac.Sample    `json:"mac,omitempty"`
 	Notes    []string       `json:"notes,omitempty"`
+	Problems []problem      `json:"problems,omitempty"`
+}
+
+type problem struct {
+	Level string `json:"level"` // info, warning or serious
+	Area  string `json:"area"`
+	Text  string `json:"text"`
+	Try   string `json:"try,omitempty"`
 }
 
 // line is what is known of server i. The caller holds mu.
@@ -214,6 +222,9 @@ func (f *feeds) line(i int, sample bool) line {
 	}
 	for _, x := range t.Notes(now) {
 		l.Notes = append(l.Notes, x.Text)
+	}
+	for _, x := range t.Problems(now) {
+		l.Problems = append(l.Problems, problem{[...]string{"info", "warning", "serious"}[x.Level], x.Area, x.Text, x.Try})
 	}
 	// The activity inside stats is there for old servers, and is a copy.
 	if l.Stats != nil {

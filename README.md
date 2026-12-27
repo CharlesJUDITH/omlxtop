@@ -45,9 +45,11 @@ omlxtop serve      # no screen, but numbers for Prometheus
 | Key | |
 | --- | --- |
 | `1` `2` `3` `4` | live, models, history, compare |
+| `5` `6` `7` `8` | problems, events, cache, usage |
 | `enter` | open a request, on the live and history pages |
-| `s` `f` | sort the history, show one model only |
-| `5` `n` | all servers, next server, when there are several |
+| `s` `f` | sort the history, show one model only. On the events page, `f` chooses which |
+| `u` | usage of 7 or 30 days |
+| `9` `n` | all servers, next server, when there are several |
 | `[` `]` | shorter or longer charts, from 1 to 30 minutes |
 | `t` | next color theme: ember, reef, signal, paper |
 | `p` | hold the picture, while recording goes on |
@@ -76,6 +78,22 @@ The tunnel keeps the key from crossing the network in the clear. `--no-mac` leav
 Press `enter` on the live or the history page, then `j` and `k` for the others. You see where the time went, how much of the prompt came from the cache, the energy, and the speed over the whole answer.
 
 ![One request opened over the history page: a bar split into waiting, reading and writing time, then prompt size, tokens written, speeds, energy for each token, and a chart of the writing speed from start to end](docs/request.png)
+
+### Find out what's wrong
+
+Page `5` lists what may slow the models down or make requests fail, the most serious first. Each problem says what was measured and what may help. It looks at memory, models that keep being unloaded, refused and repeated failing requests, answers cut at their limit, the cache, the disk, speed, heat and the server itself. The limits are rules of thumb, at the top of `internal/track/problems.go`. `omlxtop --json` has the same list.
+
+![The problems page: each problem in its color, with what was measured and what to try](docs/problems.png)
+
+Page `6` shows what oMLX's log tells: requests with their speed, models loaded and unloaded, memory limits, refused requests, cache errors.
+
+![The events page: a list with time, kind, model and what happened](docs/events.png)
+
+### Cache and past use
+
+Page `7` shows how full the prompt caches are, and for each loaded model what was found there, saved and removed. Page `8` shows the tokens of each hour for 7 days, or of each day for 30, from the record oMLX keeps.
+
+![The usage page: seven days with a cell for each hour, brighter the more tokens there were, and a table of models](docs/usage.png)
 
 ### Keep the history
 
@@ -106,7 +124,7 @@ export OMLXTOP_API_KEY_1=... OMLXTOP_API_KEY_2=...
 omlxtop --url desk=http://127.0.0.1:8000 --url studio=http://127.0.0.1:8001
 ```
 
-Page `5` lists them all, and `enter` opens one. The names are up to you. A server without a numbered key gets `OMLXTOP_API_KEY`, so set numbered ones if a server shouldn't see the key of another. The Mac's readings are shown only for the oMLX that runs on this Mac at the address in its settings.
+Page `9` lists them all, and `enter` opens one. The names are up to you. A server without a numbered key gets `OMLXTOP_API_KEY`, so set numbered ones if a server shouldn't see the key of another. The Mac's readings are shown only for the oMLX that runs on this Mac at the address in its settings.
 
 ### Prometheus
 
@@ -123,6 +141,8 @@ The page has no password and names your models, so open it to the network only w
 | --- | --- |
 | Loaded models, requests, progress, speeds, queue, memory limit | oMLX's `/admin/api/activity`, twice a second |
 | Totals, average speeds, prompt caches | oMLX's `/admin/api/stats`, every 2 seconds |
+| Events, first token times, why an answer ended | oMLX's log: its file every 2 seconds, or `/admin/api/logs` every 5 when oMLX runs elsewhere |
+| Tokens by hour and day | oMLX's `/admin/api/usage`, every minute |
 | All models with their context size | oMLX's `/v1/models/status`, every 15 seconds |
 | GPU load and clock, GPU and CPU power | macOS's IOReport counters |
 | Power of the whole Mac, temperatures, fans | the Mac's system management controller |
@@ -135,7 +155,7 @@ Some numbers are worked out by omlxtop:
 - **oMLX's working memory** is what oMLX uses beyond the size of its loaded models, such as the prompt cache in RAM.
 - **The energy of one request** is shared out by tokens when several write at once. Stretches in which a prompt was read are left out, so it covers a part of the answer.
 - **What took the time**: a note says so when waiting or reading prompts took at least half of all requests' time in the last minute. It is measured, not a guess at the cause.
-- **History** shows each request as it was last seen. The last few tokens can be missing, because oMLX is asked only twice a second. Very short requests can be missed.
+- **History** shows each request as it was last seen. The last few tokens can be missing, because oMLX is asked only twice a second. Once oMLX's log has the request, omlxtop fills in the exact number of tokens, and adds requests that were too short to be seen. The log has no request ids, so model, time and tokens have to agree. The history file is written before that, and keeps what was seen.
 
 A reading that isn't available is left out. omlxtop never shows zero in its place.
 
@@ -144,7 +164,7 @@ A reading that isn't available is left out. omlxtop never shows zero in its plac
 ## Private and read-only
 
 - omlxtop only sends GET requests to oMLX. It never loads, unloads or changes anything, and it has no telemetry.
-- It never sees prompts or answers, only counts.
+- It never shows, keeps or sends prompts or answers, only counts. At debug level oMLX's log quotes pieces of prompts, so omlxtop takes only numbers and names from lines it knows, and drops the rest. An unknown warning shows as just that.
 - The key from oMLX's settings file is only sent to this computer, on the port in that file, and only after the server there has answered like oMLX. Redirects and proxies are never used.
 - The key is never shown, logged or written to a file. That includes `doctor`, `--json` and `serve`.
 - The sensors run in a process of their own. If a new macOS breaks them, the rest of the screen goes on.
@@ -152,6 +172,7 @@ A reading that isn't available is left out. omlxtop never shows zero in its plac
 ## Limits
 
 - Built against the source of oMLX 0.8.10.dev1 (December 27, 2026). An older oMLX without `/admin/api/activity` works too, as long as `/admin/api/stats` lists the active models.
+- The words in oMLX's log can change with any version. A line omlxtop no longer knows is left out, or counts as an unknown warning. A log in JSON isn't read.
 - Apple doesn't document IOReport or the controller's sensor names, so readings can disappear with a new macOS. From macOS 27 the CPU power counter can stand still, and CPU power is then left out.
 - Temperatures are the average of the sensors that open source tools agree belong to the GPU and the CPU.
 - The Mac's readings need Apple silicon. On another computer omlxtop can still watch an oMLX server over the network.

@@ -124,9 +124,11 @@ func (s *Sim) Handler(clock func() time.Time, key string) http.Handler {
 		o := s.stats(r.URL.Query().Get("model"), scale)
 		o["active_models"] = s.activity()
 		o["runtime_cache"] = obj{"hot_cache_size_bytes": gb(s.hot), "hot_cache_max_bytes": gb(8),
-			"total_size_bytes": gb(s.disk), "disk_max_bytes": gb(100), "total_num_files": 5120, "models": []obj{}}
+			"total_size_bytes": gb(s.disk), "disk_max_bytes": gb(100), "total_num_files": 5120, "models": s.caches()}
 		return o
 	})
+	page("/admin/api/logs", false, s.logs)
+	page("/admin/api/usage", false, s.usage)
 	page("/v1/models/status", false, func(*http.Request) any {
 		var l []obj
 		for _, m := range s.models {

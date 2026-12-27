@@ -118,7 +118,7 @@ func (s *Screen) detail(c *Canvas, th Theme) {
 		return
 	}
 	c.Dim(th.Back, 0.72)
-	w, h := min(76, s.W-4), min(22, s.H-2)
+	w, h := min(76, s.W-4), min(24, s.H-2)
 	x, y := (s.W-w)/2, max(1, (s.H-h)/2)
 	for j := range h {
 		for i := range w {
@@ -126,7 +126,11 @@ func (s *Screen) detail(c *Canvas, th Theme) {
 		}
 	}
 	box(c, x, y, w, h, th.Soft)
-	c.Text(x+3, y, " Request "+track.Short(r.ID)+" ", Style{FG: th.Text, Bold: true})
+	title := " Request " + track.Short(r.ID) + " "
+	if r.FromLog {
+		title = " Request from oMLX's log "
+	}
+	c.Text(x+3, y, title, Style{FG: th.Text, Bold: true})
 	c.Right(x+w-3, y+h-1, " j k next, esc closes ", Style{FG: th.Faint})
 	end, row := y+h-1, y+2
 	left, in := x+3, w-6
@@ -169,7 +173,7 @@ func (s *Screen) detail(c *Canvas, th Theme) {
 			return
 		}
 		c.Text(left, row, name, Style{FG: th.Soft})
-		e := c.Text(left+9, row, strong, Style{FG: th.Text, Bold: true})
+		e := c.Text(left+13, row, strong, Style{FG: th.Text, Bold: true})
 		if rest != "" {
 			c.Text(e+1, row, cutEnd(rest, left+in-e-1), Style{FG: th.Faint})
 		}
@@ -195,6 +199,24 @@ func (s *Screen) detail(c *Canvas, th Theme) {
 			line("Writing", speed(r.AvgTPS()), "tok/s on average")
 		}
 	}
+	if v, exact, ok := r.FirstToken(); ok {
+		rest := "waiting and reading, as seen"
+		if exact {
+			rest = "measured by oMLX"
+		}
+		line("First token", seconds(v), rest)
+	}
+	switch r.Finish {
+	case "":
+	case "stop":
+		line("Ended", "by itself", "")
+	case "length":
+		line("Ended", "cut off", "at its token limit")
+	case "tool_calls":
+		line("Ended", "with a tool call", "")
+	default:
+		line("Ended", r.Finish, "")
+	}
 	if r.EnergyTokens >= 20 {
 		line("Energy", fmt.Sprintf("%.2f J", r.Joules/float64(r.EnergyTokens)), "for each token written, whole Mac")
 	}
@@ -212,6 +234,6 @@ func (s *Screen) detail(c *Canvas, th Theme) {
 		top := highest(vals)
 		s.chartBox(c, left, row, in, room, "Writing speed, start to end", "", vals, niceTop(top*1.05), trimZero, th.Out1, th.Out2, false, th)
 	case len(r.Trace) < 2 && r.Tokens > 0 && !r.End.IsZero() && room >= 1:
-		c.Text(left, row, cutEnd("Its speed over time isn't known. A history file doesn't keep that.", in), Style{FG: th.Faint})
+		c.Text(left, row, cutEnd("Its speed over time isn't known. Only what was seen live has that.", in), Style{FG: th.Faint})
 	}
 }

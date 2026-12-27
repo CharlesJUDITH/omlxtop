@@ -70,6 +70,23 @@ func doctorServer(ctx context.Context, src *source, p func(name, f string, a ...
 		p("requests", "%d at work, %d waiting", s.Activity.Active, s.Activity.Waiting)
 		p("answer took", "%s", s.Latency.Round(time.Millisecond))
 	}
+	where := "through the server"
+	if src.target.LogFile != "" {
+		where = "from its file"
+	}
+	switch {
+	case s.LogRead:
+		p("oMLX's log", "read %s, %d events", where, len(s.Events))
+	case s.LogProblem != "":
+		p("oMLX's log", "not read: %s", s.LogProblem)
+	}
+	if s.Access == omlx.Full {
+		if s.Week != nil {
+			p("past use", "read")
+		} else {
+			p("past use", "not available")
+		}
+	}
 }
 
 func doctorMac(ctx context.Context, src *source, p func(name, f string, a ...any), out io.Writer) error {

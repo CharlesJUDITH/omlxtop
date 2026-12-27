@@ -58,6 +58,7 @@ type Sim struct {
 	temp     float64
 	hot      float64 // GiB in the RAM cache
 	disk     float64
+	log      []string
 }
 
 // New makes a server that has already been busy for a few minutes at now.
@@ -71,6 +72,7 @@ func New(now time.Time, seed uint64) *Sim {
 		{id: "mlx-community/gpt-oss-20b-MXFP4-Q8", size: 11.8, context: 131072, kind: "llm"},
 		{id: "mlx-community/Qwen3-Embedding-0.6B-8bit", size: 0.7, context: 32768, kind: "embedding"},
 	}
+	s.sayStart()
 	s.advance(now)
 	return s
 }
@@ -153,6 +155,7 @@ func (s *Sim) tick(dt float64) {
 				m.prompt += j.prompt
 				m.cached += j.cached
 				m.output += j.want
+				s.sayDone(j)
 				s.hot = math.Min(7.6, s.hot+float64(j.prompt)/90000)
 				s.disk = math.Min(97, s.disk+float64(j.prompt)/40000)
 				continue

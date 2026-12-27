@@ -160,7 +160,7 @@ func TestSeveralServers(t *testing.T) {
 	a.Init()
 	a.Update(FromMsg{0, full("here")})
 	a.Update(FromMsg{1, full("there")})
-	press(a, "5")
+	press(a, "9")
 	if out := s.Draw().Plain(); !strings.Contains(out, "desk") || !strings.Contains(out, "studio") || strings.Count(out, "writing") < 2 {
 		t.Errorf("servers:\n%s", out)
 	}
@@ -181,14 +181,59 @@ func TestSeveralServers(t *testing.T) {
 	}
 	// With one server there is no such page.
 	b := &App{S: NewScreen(track.New()), FPS: 20}
-	press(b, "5")
+	press(b, "9")
 	if b.S.View != Live {
-		t.Error("5 opened the servers page for one server")
+		t.Error("9 opened the servers page for one server")
 	}
-	for range 4 {
+	for range 8 {
 		press(b, "l")
 	}
 	if b.S.View != Live {
 		t.Errorf("tab goes round to page %d", b.S.View)
+	}
+}
+
+func TestTheLogPages(t *testing.T) {
+	a := &App{S: busy(t, 400*time.Second), FPS: 20}
+	s := a.S
+	s.W, s.H = 124, 38
+	page := func(keys ...string) string { press(a, keys...); return s.Draw().Plain() }
+	for _, c := range []struct {
+		keys []string
+		want []string
+	}{
+		{[]string{"5"}, []string{"Problems", "asked for a model that isn't there", "Change the model's name"}},
+		{[]string{"6"}, []string{"everything, newest first", "wrote ", "old files left the SSD cache", "gemma-3-4b-it-4bit"}},
+		{[]string{"f"}, []string{"all but requests"}},
+		{[]string{"f"}, []string{"warnings and errors", "gpt-4o-mini"}},
+		{[]string{"7"}, []string{"In RAM", "On the SSD", "of 100 GB", "Not found", "256 tokens"}},
+		{[]string{"8"}, []string{"Last 7 days", "12:00", "gpt-oss-20b"}},
+		{[]string{"u"}, []string{"Last 30 days", "Tokens each day", "gpt-oss-20b"}},
+		{[]string{"3", "j", "j", "j", "j", "enter"}, []string{"First token", "measured by oMLX", "Ended"}},
+	} {
+		out := page(c.keys...)
+		for _, w := range c.want {
+			if !strings.Contains(out, w) {
+				t.Errorf("%v: no %q in\n%s", c.keys, w, out)
+			}
+		}
+	}
+	press(a, "esc")
+	s.sieve = 2
+	if out := page("6"); strings.Contains(out, "wrote ") {
+		t.Errorf("requests among the warnings:\n%s", out)
+	}
+	// A narrow window has numbers for the other pages, and still says how to quit.
+	s.W = 60
+	if out := page("8"); !strings.Contains(out, "1 2 3 4 5 6 7 8 usage") || !strings.Contains(out, "q quit") {
+		t.Errorf("footer:\n%s", out)
+	}
+	// Without any answers the pages explain themselves.
+	b := &App{S: NewScreen(track.New()), FPS: 20}
+	for _, k := range []string{"5", "6", "7", "8"} {
+		press(b, k)
+		if out := b.S.Draw().Plain(); strings.Count(out, "\n") < 5 || len(strings.TrimSpace(strings.Split(out, "\n")[2])) == 0 {
+			t.Errorf("page %s is blank:\n%s", k, out)
+		}
 	}
 }

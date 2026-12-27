@@ -150,7 +150,7 @@ func (a *App) key(k string) (tea.Model, tea.Cmd) {
 		return a, tea.Quit
 	case "?", "h":
 		s.Help = true
-	case "1", "2", "3", "4", "5":
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 		if v := View(k[0] - '1'); v < pages {
 			goTo(v)
 		}
@@ -171,6 +171,13 @@ func (a *App) key(k string) (tea.Model, tea.Cmd) {
 	case "f":
 		if s.View == History && !s.Detail {
 			s.nextModel()
+		}
+		if s.View == Events {
+			s.sieve, s.Scroll = (s.sieve+1)%len(sieves), 0
+		}
+	case "u":
+		if s.View == Usage {
+			s.month, s.Scroll = !s.month, 0
 		}
 	case "tab", "right", "l":
 		goTo((s.View + 1) % pages)

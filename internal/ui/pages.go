@@ -220,7 +220,7 @@ func (s *Screen) history(c *Canvas, th Theme) {
 		return
 	}
 	cols := []column{{"Model", 14, false, 0}, {"Ended", 11, true, 0}, {"Prompt", 9, true, 60}, {"Waited", 8, true, 100},
-		{"Read in", 8, true, 84}, {"Written", 8, true, 0}, {"Wrote in", 9, true, 72}, {"Speed", 12, true, 0}, {"Request", 7, false, 118}}
+		{"Read in", 8, true, 84}, {"Written", 8, true, 0}, {"Wrote in", 9, true, 72}, {"Speed", 12, true, 0}, {"First token", 11, true, 126}, {"Request", 7, false, 118}}
 	list := s.past()
 	top := 0.0
 	for _, r := range list {
@@ -234,14 +234,20 @@ func (s *Screen) history(c *Canvas, th Theme) {
 	}
 	table(c, x, y+2, w, s.H-y-4, cols, len(list), func(i int) []string {
 		r := list[i]
-		p, tok, sp := "", "", ""
+		p, tok, sp, first, id := "", "", "", "", track.Short(r.ID)
+		if v, _, ok := r.FirstToken(); ok {
+			first = seconds(v)
+		}
+		if r.FromLog {
+			id = "log"
+		}
 		if n := r.PromptTokens(); n > 0 {
 			p = commas(int64(n))
 		}
 		if r.Tokens > 0 {
 			tok, sp = commas(int64(r.Tokens)), speed(r.AvgTPS())+" tok/s"
 		}
-		return []string{bare(r.Model), long(s.Now.Sub(r.End)) + " ago", p, some(r.Waited), some(r.Read), tok, some(r.Wrote), sp, track.Short(r.ID)}
+		return []string{bare(r.Model), long(s.Now.Sub(r.End)) + " ago", p, some(r.Waited), some(r.Read), tok, some(r.Wrote), sp, first, id}
 	}, func(r, col int) Style {
 		switch col {
 		case 0:
@@ -261,16 +267,19 @@ func (s *Screen) help(c *Canvas, th Theme) {
 		{"", "speeds oMLX reports. A dot isn't one certain token."},
 		{"", ""},
 		{"1 to 4", "live, models, history, compare (tab goes round)"},
-		{"enter", "open a request, on the first and third page"},
+		{"5 to 8", "problems, events, cache, usage"},
+		{"enter", "open a request, on the live and history pages"},
 		{"j k", "choose a request, or scroll a list"},
-		{"s f", "sort the history, show one model only"},
+		{"s", "sort the history"},
+		{"f", "history: one model only. Events: choose which"},
+		{"u", "usage: 7 or 30 days"},
 		{"[ ]", "shorter or longer charts"},
 		{"t", "next color theme"},
 		{"p", "hold the picture, recording goes on"},
 		{"q", "quit"},
 	}
 	if len(s.Servers) > 1 {
-		lines = append(lines, [2]string{"5 n", "all servers, next server"})
+		lines = append(lines, [2]string{"9 n", "all servers, next server"})
 	}
 	notes := s.notes()
 	w, h := min(62, s.W-4), len(lines)+4

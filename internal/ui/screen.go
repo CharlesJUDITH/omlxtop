@@ -19,6 +19,10 @@ const (
 	Models
 	History
 	Compare
+	Problems
+	Events
+	Cache
+	Usage
 	Servers // only reachable with more than one
 	views
 )
@@ -53,6 +57,8 @@ type Screen struct {
 	sel   string // the selected request
 	only  string // the one model in the history, or empty for all
 	order int    // of the history
+	sieve int    // of the events
+	month bool   // the use of 30 days rather than 7
 
 	streams map[string]*stream
 	clock   float64
@@ -136,6 +142,14 @@ func (s *Screen) Draw() *Canvas {
 		s.history(c, th)
 	case Compare:
 		s.compare(c, th)
+	case Problems:
+		s.problems(c, th)
+	case Events:
+		s.events(c, th)
+	case Cache:
+		s.cache(c, th)
+	case Usage:
+		s.usage(c, th)
 	case Servers:
 		s.servers(c, th)
 	default:
@@ -252,9 +266,9 @@ func (s *Screen) header(c *Canvas, th Theme) {
 func (s *Screen) footer(c *Canvas, th Theme) {
 	y := s.H - 1
 	x := 1
-	keys := [][2]string{{"1", "live"}, {"2", "models"}, {"3", "history"}, {"4", "compare"}}
+	keys := [][2]string{{"1", "live"}, {"2", "models"}, {"3", "history"}, {"4", "compare"}, {"5", "problems"}, {"6", "events"}, {"7", "cache"}, {"8", "usage"}}
 	if len(s.Servers) > 1 {
-		keys = append(keys, [2]string{"5", "servers"})
+		keys = append(keys, [2]string{"9", "servers"})
 	}
 	more := [][2]string{{"p", "pause"}, {"[ ]", "time"}, {"t", "theme"}}
 	switch s.View {
@@ -262,18 +276,36 @@ func (s *Screen) footer(c *Canvas, th Theme) {
 		more = append([][2]string{{"enter", "request"}}, more...)
 	case History:
 		more = [][2]string{{"enter", "request"}, {"s", "sort"}, {"f", "model"}, {"p", "pause"}}
-	case Compare, Servers:
+	case Events:
+		more = [][2]string{{"f", "choose"}, {"p", "pause"}}
+	case Usage:
+		more = [][2]string{{"u", "7 or 30 days"}, {"p", "pause"}}
+	case Compare, Problems, Cache, Servers:
 		more = more[:1]
 	}
 	last := [][2]string{{"?", "help"}, {"q", "quit"}}
 	need := func(l [][2]string) (n int) {
 		for _, k := range l {
-			n += width(k[0]) + 1 + width(k[1]) + 3
+			if n += width(k[0]) + 1; k[1] != "" {
+				n += width(k[1]) + 3
+			}
 		}
 		return n
 	}
+	// Where the names don't fit, the other pages show as a number.
+	if need(keys)+need(more[:1])+need(last) >= s.W {
+		for i := range keys {
+			if i != int(s.View) {
+				keys[i][1] = ""
+			}
+		}
+	}
 	for len(more) > 0 && need(keys)+need(more)+need(last) >= s.W {
 		more = more[:len(more)-1]
+	}
+	pages, bad := len(keys), false
+	for _, n := range s.notes() {
+		bad = bad || n.Level > track.Info
 	}
 	keys = append(append(keys, more...), last...)
 	for i, k := range keys {
@@ -281,10 +313,19 @@ func (s *Screen) footer(c *Canvas, th Theme) {
 		if i == int(s.View) {
 			ks, ws = Style{FG: th.Out2, Bold: true}, Style{FG: th.Text}
 		}
+		if i == int(Problems) && i != int(s.View) && bad {
+			ks = Style{FG: th.Warn, Bold: true}
+		}
+		if i == pages && keys[i-1][1] == "" {
+			x += 2
+		}
 		if x+width(k[0])+width(k[1])+1 >= s.W {
 			break
 		}
 		x = c.Text(x, y, k[0], ks) + 1
+		if k[1] == "" {
+			continue
+		}
 		x = c.Text(x, y, k[1], ws) + 3
 	}
 	if l := s.T.Snap.Latency; l > time.Second && s.T.Snap.Access != omlx.Down {
@@ -437,7 +478,7 @@ func (s *Screen) note(c *Canvas, x, y, w int, th Theme) {
 	c.Set(x, y, '▌', Style{FG: col})
 	t := notes[0].Text
 	if len(notes) > 1 {
-		t += fmt.Sprintf(" And %d more, press ?", len(notes)-1)
+		t += fmt.Sprintf(" And %d more, press 5", len(notes)-1)
 	}
 	c.Text(x+2, y, cutEnd(t, w-3), Style{FG: col})
 }
