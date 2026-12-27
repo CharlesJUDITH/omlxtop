@@ -3,18 +3,16 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -22,8 +20,8 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/term"
 
-	"github.com/CharlesJUDITH/omlxtop/internal/demo"
 	"github.com/CharlesJUDITH/omlxtop/internal/mac"
+	"github.com/CharlesJUDITH/omlxtop/internal/notify"
 	"github.com/CharlesJUDITH/omlxtop/internal/omlx"
 	"github.com/CharlesJUDITH/omlxtop/internal/track"
 	"github.com/CharlesJUDITH/omlxtop/internal/ui"
@@ -47,9 +45,11 @@ const usage = `omlxtop shows live what oMLX is doing on this Mac.
   omlxtop              the live view
   omlxtop demo         the live view on made-up data, on any computer
   omlxtop doctor       check what can be read, and why something is missing
+  omlxtop serve        no screen, but numbers for Prometheus at /metrics
 
 Options:
-  --url URL            oMLX's address, if it isn't the one in oMLX's settings
+  --url URL            oMLX's address, if it isn't the one in oMLX's settings. Give it
+                       again for more servers, with names: --url studio=http://...
   --interval 500ms     how often to ask oMLX
   --theme NAME         ember, reef, signal or paper
   --light, --dark      colors for a light or dark window, found by itself otherwise
@@ -58,15 +58,26 @@ Options:
   --json               print one line of JSON for each reading
   --count N            stop --json after N lines
   --history FILE       keep finished requests in this CSV file, and show them again next time
+  --notify             tell you when a long request ends, one stalls, or memory runs out
+  --notify-after 1m    how long a request has to take for that
+  --listen ADDRESS     where serve answers, 127.0.0.1:9464 unless you say otherwise
   --no-mac             leave out this Mac's readings, for an oMLX reached through a tunnel
   --version
 
 The key comes from OMLXTOP_API_KEY, OMLX_API_KEY or oMLX's own settings file.
+With several servers, OMLXTOP_API_KEY_1 is for the first --url, and so on.
 omlxtop only reads. It never loads, unloads or changes anything.
 `
 
 type options struct {
-	url, theme  string
+	urls        []string
+	url, name   string // of one server
+	many        bool   // one of several, the nth
+	nth         int
+	theme       string
+	listen      string
+	notify      bool
+	notifyAfter time.Duration
 	interval    time.Duration
 	light, dark bool
 	fps, count  int
@@ -144,7 +155,10 @@ func run(args []string, out io.Writer) (failed error) {
 	}
 	f := flag.NewFlagSet("omlxtop", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	f.StringVar(&o.url, "url", "", "")
+	f.Func("url", "", func(u string) error { o.urls = append(o.urls, u); return nil })
+	f.StringVar(&o.listen, "listen", "127.0.0.1:9464", "")
+	f.BoolVar(&o.notify, "notify", false, "")
+	f.DurationVar(&o.notifyAfter, "notify-after", time.Minute, "")
 	f.StringVar(&o.theme, "theme", "ember", "")
 	f.DurationVar(&o.interval, "interval", 500*time.Millisecond, "")
 	f.BoolVar(&o.light, "light", false, "")
@@ -177,7 +191,7 @@ func run(args []string, out io.Writer) (failed error) {
 	case "":
 	case "demo":
 		o.demo = true
-	case "doctor", "version":
+	case "doctor", "version", "serve":
 	case "help":
 		fmt.Fprint(out, usage)
 		return nil
@@ -193,7 +207,13 @@ func run(args []string, out io.Writer) (failed error) {
 		return fmt.Errorf("no theme is called %q. There are %s", o.theme, strings.Join(ui.ThemeNames(), ", "))
 	}
 	if o.history != "" && (o.demo || o.once || command == "doctor") {
-		return errors.New("--history works with the live view and --json, on real data")
+		return errors.New("--history works with the live view, --json and serve, on real data")
+	}
+	if o.demo && len(o.urls) > 0 {
+		return errors.New("the demo has a server of its own, so it takes no --url")
+	}
+	if command == "serve" && (o.json || o.once) {
+		return errors.New("serve takes neither --json nor --once")
 	}
 	o.interval = max(o.interval, 200*time.Millisecond)
 	o.fps = min(max(o.fps, 1), 60)
@@ -201,36 +221,84 @@ func run(args []string, out io.Writer) (failed error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	src, err := open(o)
+	srcs, err := openAll(o)
 	if err != nil {
 		return err
 	}
-	defer src.close()
-
-	if command == "doctor" {
-		return doctor(ctx, src, out)
+	for _, src := range srcs {
+		defer src.close()
 	}
-	t := track.New()
-	t.Every = o.interval
+	if command == "doctor" {
+		return doctor(ctx, srcs, out)
+	}
+
+	var log *track.Log
+	var old []track.Request
 	if o.history != "" {
-		l, old, err := track.OpenLog(o.history)
-		if err != nil {
+		if log, old, err = track.OpenLog(o.history); err != nil {
 			return err
 		}
-		t.Done, t.OnDone = old, l.Add
-		defer func() { failed = errors.Join(failed, l.Close()) }()
+		defer func() { failed = errors.Join(failed, log.Close()) }()
 	}
-	if src.target.KeyInClear() && (o.json || o.once) {
-		fmt.Fprintln(os.Stderr, "omlxtop:", keyInClear)
+	var bell *notify.Bell
+	if o.notify {
+		if bell, err = notify.New(o.notifyAfter); err != nil {
+			return err
+		}
 	}
-	if o.json {
-		return stream(ctx, src, t, o, out)
+	var servers []*ui.Server
+	label := func(i int) string { // for messages, which need no name when there is one server
+		if len(srcs) == 1 {
+			return ""
+		}
+		return srcs[i].name
 	}
-	s := ui.NewScreen(t)
-	if src.target.KeyInClear() {
-		s.Notices = append(s.Notices, track.Note{Level: track.Warn, Text: keyInClear})
+	for i, src := range srcs {
+		t := track.New()
+		t.Every = o.interval
+		// Lines from before there were names belong to the first server, and so
+		// does everything when there is only one.
+		t.Restore(slices.DeleteFunc(slices.Clone(old), func(r track.Request) bool {
+			return len(srcs) > 1 && r.Server != src.name && (r.Server != "" || i > 0)
+		}))
+		t.OnDone = func(r track.Request) {
+			if log != nil {
+				r.Server = src.name
+				log.Add(r)
+			}
+			if bell != nil {
+				bell.Done(label(i), r)
+			}
+		}
+		sv := &ui.Server{Name: src.name, T: t, NoMac: src.why, Host: src.host}
+		if src.target.KeyInClear() {
+			sv.Notices = append(sv.Notices, track.Note{Level: track.Warn, Text: keyInClear})
+			if o.json || o.once || command == "serve" {
+				fmt.Fprintf(os.Stderr, "omlxtop: %s: %s\n", src.name, keyInClear)
+			}
+		}
+		servers = append(servers, sv)
 	}
-	s.Theme, s.Sample, s.NoMac, s.Host, s.Release = theme, o.demo, src.why, src.host, release()
+	after := func(i int) {
+		if bell != nil {
+			bell.Check(label(i), servers[i].T, time.Now())
+		}
+	}
+	if o.json || command == "serve" {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		f := collect(ctx, srcs, servers, o.interval, after)
+		// Nothing may be added to the history once it's closed.
+		defer f.mu.Lock()
+		if command == "serve" {
+			return f.serve(ctx, o, out)
+		}
+		return f.stream(ctx, o, out)
+	}
+
+	s := ui.NewScreen(servers[0].T)
+	s.Watch(servers...)
+	s.Theme, s.Sample, s.Release, s.Kept = theme, o.demo, release(), log != nil
 	if o.light {
 		s.Dark = false
 	}
@@ -238,180 +306,47 @@ func run(args []string, out io.Writer) (failed error) {
 		if !o.light && !o.dark && out == io.Writer(os.Stdout) {
 			s.Dark = darkWindow(ctx)
 		}
-		return once(ctx, src, s, o, out)
+		if len(servers) > 1 {
+			s.View = ui.Servers
+		}
+		return once(ctx, srcs, s, o, out)
 	}
-	p := tea.NewProgram(&ui.App{S: s, FPS: o.fps, Fixed: o.light || o.dark}, tea.WithContext(ctx), tea.WithFPS(o.fps))
+	p := tea.NewProgram(&ui.App{S: s, FPS: o.fps, Fixed: o.light || o.dark, After: after}, tea.WithContext(ctx), tea.WithFPS(o.fps))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	src.start(ctx, o.interval, func(x omlx.Snapshot) { p.Send(ui.SnapshotMsg(x)) }, func(x mac.Sample) { p.Send(ui.SampleMsg(x)) })
+	for i, src := range srcs {
+		src.start(ctx, o.interval,
+			func(x omlx.Snapshot) { p.Send(ui.FromMsg{Server: i, Msg: ui.SnapshotMsg(x)}) },
+			func(x mac.Sample) { p.Send(ui.FromMsg{Server: i, Msg: ui.SampleMsg(x)}) })
+	}
 	if _, err := p.Run(); err != nil && !errors.Is(err, tea.ErrProgramKilled) && !errors.Is(err, tea.ErrInterrupted) {
 		return err
 	}
 	return nil
 }
 
-// source is where the readings come from.
-type source struct {
-	target omlx.Target
-	client *omlx.Client
-	host   string
-	watch  func(ctx context.Context, out func(mac.Sample)) // nil when there is no Mac to read
-	why    string                                          // why watch is nil
-	close  func()
-}
-
-func open(o options) (*source, error) {
-	s := &source{close: func() {}}
-	if o.demo {
-		sim := demo.New(time.Now(), 3)
-		url, stop, err := demo.Serve(sim)
-		if err != nil {
-			return nil, err
-		}
-		s.close = stop
-		// Nothing of this computer's settings or keys goes into the demo.
-		none := omlx.Env{Getenv: func(string) string { return "" }, Home: filepath.Join(os.DevNull, "none")}
-		if s.target, err = omlx.Discover(url, none); err != nil {
-			return nil, err
-		}
-		s.watch = func(ctx context.Context, out func(mac.Sample)) {
-			t := time.NewTicker(time.Second)
-			defer t.Stop()
-			for {
-				out(sim.Sensors(time.Now()))
-				select {
-				case <-ctx.Done():
-					return
-				case <-t.C:
-				}
-			}
-		}
-	} else {
-		var err error
-		if s.target, err = omlx.Discover(o.url, omlx.SystemEnv()); err != nil {
-			return nil, err
-		}
-		exe, err := os.Executable()
-		switch {
-		case !mac.Supported:
-			s.why = "this isn't a Mac"
-		case o.noMac:
-			s.why = "left out with --no-mac"
-		case !s.target.Local:
-			s.why = "oMLX runs on another computer"
-		case err != nil:
-			s.why = "the sensor process can't be started"
-		default:
-			s.watch = func(ctx context.Context, out func(mac.Sample)) { mac.Watch(ctx, exe, time.Second, out) }
-		}
-	}
-	s.client, s.host = omlx.NewClient(s.target), s.target.Hostname()
-	return s, nil
-}
-
-func (s *source) start(ctx context.Context, every time.Duration, snap func(omlx.Snapshot), sample func(mac.Sample)) {
-	go s.client.Run(ctx, every, snap)
-	if s.watch != nil {
-		go s.watch(ctx, sample)
-	}
-}
-
 // once watches for a moment, then prints one picture.
-func once(ctx context.Context, src *source, s *ui.Screen, o options, out io.Writer) error {
+func once(ctx context.Context, srcs []*source, s *ui.Screen, o options, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	var mu sync.Mutex
-	locked := func(f func()) { mu.Lock(); defer mu.Unlock(); f() }
-	src.start(ctx, o.interval,
-		func(x omlx.Snapshot) { locked(func() { s.T.Snapshot(x, time.Now()) }) },
-		func(x mac.Sample) { locked(func() { s.T.Sample(x, time.Now()) }) })
+	f := collect(ctx, srcs, s.Servers, o.interval, func(int) {})
 	t := time.NewTicker(50 * time.Millisecond)
 	defer t.Stop()
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 		case <-t.C:
-			locked(func() { s.Step(50 * time.Millisecond) })
+			f.mu.Lock()
+			s.Step(50 * time.Millisecond)
+			f.mu.Unlock()
 		}
 	}
-	mu.Lock()
-	defer mu.Unlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if w, h, err := term.GetSize(os.Stdout.Fd()); err == nil {
 		s.W, s.H = w, max(12, h-1)
 	}
 	s.Now = time.Now()
 	_, err := fmt.Fprintln(colorprofile.NewWriter(out, os.Environ()), s.Draw().String())
 	return err
-}
-
-type line struct {
-	At       time.Time      `json:"at"`
-	Sample   bool           `json:"sample_data,omitempty"`
-	Access   string         `json:"access"`
-	Error    string         `json:"error,omitempty"`
-	ReadTPS  float64        `json:"prompt_tokens_per_second"`
-	WriteTPS float64        `json:"written_tokens_per_second"`
-	Joules   *float64       `json:"joules_per_written_token,omitempty"`
-	Whole    *bool          `json:"joules_whole_mac,omitempty"`
-	Activity *omlx.Activity `json:"activity,omitempty"`
-	Stats    *omlx.Stats    `json:"stats,omitempty"`
-	Status   *omlx.Status   `json:"status,omitempty"`
-	Mac      *mac.Sample    `json:"mac,omitempty"`
-	Notes    []string       `json:"notes,omitempty"`
-}
-
-// stream prints readings as JSON, one line a second or slower.
-func stream(ctx context.Context, src *source, t *track.Tracker, o options, out io.Writer) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var mu sync.Mutex
-	haveMac, haveSnap := src.watch == nil, false
-	src.start(ctx, o.interval,
-		func(x omlx.Snapshot) { mu.Lock(); defer mu.Unlock(); t.Snapshot(x, time.Now()); haveSnap = true },
-		func(x mac.Sample) { mu.Lock(); defer mu.Unlock(); t.Sample(x, time.Now()); haveMac = true })
-	enc := json.NewEncoder(out)
-	tick := time.NewTicker(max(o.interval, time.Second))
-	defer tick.Stop()
-	began := time.Now()
-	for n := 0; o.count <= 0 || n < o.count; {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-tick.C:
-		}
-		mu.Lock()
-		if !haveSnap || !haveMac && time.Since(began) < 5*time.Second {
-			mu.Unlock()
-			continue
-		}
-		now := time.Now()
-		l := line{At: now, Sample: o.demo, Access: t.Snap.Access.String(), Error: t.Snap.Error, ReadTPS: t.ReadTPS, WriteTPS: t.WriteTPS}
-		if t.Snap.Access == omlx.Full {
-			l.Activity, l.Stats = t.Snap.Activity, t.Snap.Stats
-		} else if t.Snap.Access == omlx.Basic {
-			l.Status = t.Snap.Status
-		}
-		if j, whole, ok := t.JoulesPerToken(); ok {
-			l.Joules, l.Whole = &j, &whole
-		}
-		if t.Mac.Source != "" {
-			m := t.Mac
-			l.Mac = &m
-		}
-		for _, x := range t.Notes(now) {
-			l.Notes = append(l.Notes, x.Text)
-		}
-		mu.Unlock()
-		// The activity inside stats is there for old servers, and is a copy.
-		if l.Stats != nil {
-			c := *l.Stats
-			c.Activity = nil
-			l.Stats = &c
-		}
-		if err := enc.Encode(l); err != nil {
-			return nil // the reader went away
-		}
-		n++
-	}
-	return nil
 }

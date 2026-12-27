@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -12,6 +15,8 @@ import (
 
 	"github.com/CharlesJUDITH/omlxtop/internal/demo"
 	"github.com/CharlesJUDITH/omlxtop/internal/mac"
+	"github.com/CharlesJUDITH/omlxtop/internal/track"
+	"github.com/CharlesJUDITH/omlxtop/internal/ui"
 )
 
 const secret = "sk-test-key-that-must-not-show"
@@ -125,8 +130,75 @@ func TestHistoryAndNoMac(t *testing.T) {
 	}
 }
 
+func TestSeveralServers(t *testing.T) {
+	one, two := pretendServer(t), ""
+	srv := httptest.NewServer(demo.New(time.Now(), 4).Handler(time.Now, "another-key"))
+	t.Cleanup(srv.Close)
+	two = srv.URL
+	t.Setenv("OMLXTOP_API_KEY_2", "another-key")
+	var out bytes.Buffer
+	if err := run([]string{"--json", "--count", "4", "--no-mac", "--url", "desk=" + one, "--url", "studio=" + two}, &out); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, raw := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var l struct{ Server, Access string }
+		if err := json.Unmarshal([]byte(raw), &l); err != nil {
+			t.Fatal(err)
+		}
+		got[l.Server+" "+l.Access]++
+	}
+	if got["desk full"] == 0 || got["studio full"] == 0 || len(got) != 2 {
+		t.Errorf("lines = %v", got)
+	}
+}
+
+// lines hands over what is written, line by line.
+type lines chan string
+
+func (l lines) Write(p []byte) (int, error) { l <- string(p); return len(p), nil }
+
+func TestServe(t *testing.T) {
+	url := pretendServer(t)
+	srcs, err := openAll(options{urls: []string{"desk=" + url}, noMac: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := collect(ctx, srcs, []*ui.Server{{Name: srcs[0].name, T: track.New()}}, 200*time.Millisecond, func(int) {})
+	said, ended := make(lines, 1), make(chan error, 1)
+	go func() { ended <- f.serve(ctx, options{listen: "127.0.0.1:0"}, said) }()
+	at := strings.TrimSpace(strings.TrimPrefix(<-said, "omlxtop serves "))
+	body := ""
+	for range 50 {
+		res, err := http.Get(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if body = string(raw); strings.Contains(body, `omlxtop_requests_total{server="desk"}`) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !strings.Contains(body, `omlxtop_up{server="desk"} 1`) || !strings.Contains(body, "omlxtop_requests_total") || strings.Contains(body, secret) {
+		t.Errorf("metrics:\n%s", body)
+	}
+	cancel()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("serve doesn't stop")
+	}
+}
+
 func TestBadCommandLines(t *testing.T) {
-	for _, args := range [][]string{{"nope"}, {"demo", "--history", "x.csv"}, {"--once", "--history", "x.csv"}, {"--nope"}, {"--theme", "nope"}, {"--url", "ftp://x"}, {"demo", "extra"}} {
+	for _, args := range [][]string{{"nope"}, {"serve", "--json"}, {"demo", "--url", "x"}, {"--url", "http://127.0.0.1:1", "--url", "http://127.0.0.1:1"}, {"demo", "--history", "x.csv"}, {"--once", "--history", "x.csv"}, {"--nope"}, {"--theme", "nope"}, {"--url", "ftp://x"}, {"demo", "extra"}} {
 		if err := run(args, &bytes.Buffer{}); err == nil {
 			t.Errorf("%v was accepted", args)
 		}

@@ -39,15 +39,19 @@ omlxtop demo       # the same on sample data, on any computer
 omlxtop doctor     # what can be read here, and why something is missing
 omlxtop --once     # print one picture
 omlxtop --json     # one line of JSON for each reading
+omlxtop serve      # no screen, but numbers for Prometheus
 ```
 
 | Key | |
 | --- | --- |
-| `1` `2` `3` | live, models, history |
+| `1` `2` `3` `4` | live, models, history, compare |
+| `enter` | open a request, on the live and history pages |
+| `s` `f` | sort the history, show one model only |
+| `5` `n` | all servers, next server, when there are several |
 | `[` `]` | shorter or longer charts, from 1 to 30 minutes |
 | `t` | next color theme: ember, reef, signal, paper |
 | `p` | hold the picture, while recording goes on |
-| `j` `k` | scroll a list |
+| `j` `k` | choose a request, or scroll a list |
 | `?` | help |
 | `q` | quit |
 
@@ -73,7 +77,37 @@ The tunnel keeps the key from crossing the network in the clear. `--no-mac` leav
 omlxtop --history ~/omlxtop.csv
 ```
 
-This adds each finished request to a CSV file, and shows the last 200 again next time. The file holds model names, request ids, counts and times. Without the option, nothing is written.
+This adds each finished request to a CSV file. Next time, the history page shows the last 2,000 again, and the compare page counts all of them. The file holds model names, request ids, server names, counts, times and energy. Without the option, nothing is written.
+
+### Compare models
+
+Page `4` puts the models side by side: writing and reading speed, waiting time, and energy for each token. Speeds and waiting times are the middle value of each model's last 1,000 requests. It needs finished requests, so it says more the longer you use `--history`.
+
+### Get told
+
+```bash
+omlxtop --notify
+```
+
+A Mac notification comes when a request that took a minute or longer is done, when a request hasn't produced a token for 15 seconds, and when oMLX goes over its hard memory limit. `--notify-after 5m` changes the minute. The first time, macOS may ask whether Script Editor may send notifications, since they go through it.
+
+### Several servers
+
+```bash
+export OMLXTOP_API_KEY_1=... OMLXTOP_API_KEY_2=...
+omlxtop --url desk=http://127.0.0.1:8000 --url studio=http://127.0.0.1:8001
+```
+
+Page `5` lists them all, and `enter` opens one. The names are up to you. A server without a numbered key gets `OMLXTOP_API_KEY`, so set numbered ones if a server shouldn't see the key of another. The Mac's readings are shown only for the oMLX that runs on this Mac at the address in its settings.
+
+### Prometheus
+
+```bash
+omlxtop serve                            # http://127.0.0.1:9464/metrics
+omlxtop serve --listen 0.0.0.0:9464      # for the whole network
+```
+
+The page has no password and names your models, so open it to the network only where that is fine. `--url`, `--history` and `--notify` work here too.
 
 ## What it shows, and where it comes from
 
@@ -91,6 +125,8 @@ Some numbers are worked out by omlxtop:
 
 - **Energy for each token** is the power of the whole Mac over the last 15 seconds, divided by the tokens written in that time. Moments in which oMLX also read a prompt, or an answer began or ended, are left out. It includes everything else the Mac was doing.
 - **oMLX's working memory** is what oMLX uses beyond the size of its loaded models, such as the prompt cache in RAM.
+- **The energy of one request** is shared out by tokens when several write at once. Stretches in which a prompt was read are left out, so it covers a part of the answer.
+- **What took the time**: a note says so when waiting or reading prompts took at least half of all requests' time in the last minute. It is measured, not a guess at the cause.
 - **History** shows each request as it was last seen. The last few tokens can be missing, because oMLX is asked only twice a second. Very short requests can be missed.
 
 A reading that isn't available is left out. omlxtop never shows zero in its place.
@@ -102,7 +138,7 @@ A reading that isn't available is left out. omlxtop never shows zero in its plac
 - omlxtop only sends GET requests to oMLX. It never loads, unloads or changes anything, and it has no telemetry.
 - It never sees prompts or answers, only counts.
 - The key from oMLX's settings file is only sent to this computer, on the port in that file, and only after the server there has answered like oMLX. Redirects and proxies are never used.
-- The key is never shown, logged or written to a file. That includes `doctor` and `--json`.
+- The key is never shown, logged or written to a file. That includes `doctor`, `--json` and `serve`.
 - The sensors run in a process of their own. If a new macOS breaks them, the rest of the screen goes on.
 
 ## Limits
@@ -132,7 +168,7 @@ scripts/pictures.sh         # the pictures in docs/
 
 Pushing a tag such as `v0.1.0` makes a release. It's signed and notarized when the repository has the secrets named in `.github/workflows/release.yml`.
 
-`internal/omlx` reads the server, `internal/mac` the sensors, `internal/track` keeps history and works out warnings, `internal/ui` draws, and `internal/demo` is the pretend server.
+`internal/omlx` reads the server, `internal/mac` the sensors, `internal/track` keeps history and works out warnings, `internal/ui` draws, `internal/notify` sends notifications, `internal/prom` writes the numbers for Prometheus, and `internal/demo` is the pretend server.
 
 It builds without Xcode, on any system, because [purego](https://github.com/ebitengine/purego) calls macOS's libraries without C code.
 

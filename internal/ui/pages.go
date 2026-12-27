@@ -19,8 +19,9 @@ type column struct {
 	min   int // left out when the window is narrower than this
 }
 
-// table draws rows under column names and returns how many rows fit.
-func table(c *Canvas, x, y, w, h int, cols []column, rows [][]string, paint func(row, col int) Style, scroll *int, th Theme) {
+// table draws n rows under column names. It asks for only those that show, and
+// keeps row sel in view, unless that is -1.
+func table(c *Canvas, x, y, w, h int, cols []column, n int, row func(int) []string, paint func(row, col int) Style, scroll *int, sel int, th Theme) {
 	var use []int
 	total := 0
 	for i, k := range cols {
@@ -32,7 +33,10 @@ func table(c *Canvas, x, y, w, h int, cols []column, rows [][]string, paint func
 	// The first column takes the space that is left.
 	extra := max(w-total+2, 8-cols[0].w)
 	fit := h - 1
-	*scroll = max(0, min(*scroll, len(rows)-fit))
+	if sel >= 0 {
+		*scroll = min(max(*scroll, sel-fit+1), sel)
+	}
+	*scroll = max(0, min(*scroll, n-fit))
 	at := func(i int) int {
 		if i == use[0] {
 			return cols[i].w + extra
@@ -48,10 +52,11 @@ func table(c *Canvas, x, y, w, h int, cols []column, rows [][]string, paint func
 		}
 		cx += at(i) + 2
 	}
-	for r := 0; r < fit && r+*scroll < len(rows); r++ {
+	for r := 0; r < fit && r+*scroll < n; r++ {
 		cx = x
+		cells := row(r + *scroll)
 		for _, i := range use {
-			t := cut(rows[r+*scroll][i], at(i))
+			t := cut(cells[i], at(i))
 			if cols[i].right {
 				c.Right(cx+at(i), y+1+r, t, paint(r+*scroll, i))
 			} else {
@@ -59,8 +64,15 @@ func table(c *Canvas, x, y, w, h int, cols []column, rows [][]string, paint func
 			}
 			cx += at(i) + 2
 		}
+		if r+*scroll == sel {
+			for i := range w {
+				if p := c.at(x+i, y+1+r); p != nil {
+					p.style.BG = th.Track
+				}
+			}
+		}
 	}
-	if left := len(rows) - *scroll - fit; left > 0 {
+	if left := n - *scroll - fit; left > 0 {
 		c.Right(x+w, y+h, fmt.Sprintf("%d more below, press j", left), Style{FG: th.Faint})
 	}
 }
@@ -158,7 +170,7 @@ func (s *Screen) models(c *Canvas, th Theme) {
 		c.Text(x, y+2, "oMLX lists no models yet.", Style{FG: th.Faint})
 		return
 	}
-	table(c, x, y+2, w, s.H-6, cols, rows, func(r, col int) Style {
+	table(c, x, y+2, w, s.H-6, cols, len(rows), func(r int) []string { return rows[r] }, func(r, col int) Style {
 		off := rank(list[r]) == 2
 		switch {
 		case col == 0 && !off:
@@ -171,7 +183,7 @@ func (s *Screen) models(c *Canvas, th Theme) {
 			return Style{FG: th.Faint}
 		}
 		return Style{FG: th.Soft}
-	}, &s.Scroll, th)
+	}, &s.Scroll, -1, th)
 }
 
 func (s *Screen) history(c *Canvas, th Theme) {
@@ -190,7 +202,15 @@ func (s *Screen) history(c *Canvas, th Theme) {
 		}
 		y += 3
 	}
-	heading(c, x, y, w, "Requests that ended while you watched", "as last seen, newest first", th)
+	title := "Requests that ended while you watched"
+	if s.Kept {
+		title = "Finished requests"
+	}
+	how := orders[s.order].name
+	if s.only != "" {
+		how = "only " + cut(bare(s.only), 24) + ", " + how
+	}
+	heading(c, x, y, w, title, how, th)
 	if len(s.T.Done) == 0 {
 		t := "None yet. A request shows here once it's over."
 		if s.T.Snap.Access != omlx.Full {
@@ -201,41 +221,36 @@ func (s *Screen) history(c *Canvas, th Theme) {
 	}
 	cols := []column{{"Model", 14, false, 0}, {"Ended", 11, true, 0}, {"Prompt", 9, true, 60}, {"Waited", 8, true, 100},
 		{"Read in", 8, true, 84}, {"Written", 8, true, 0}, {"Wrote in", 9, true, 72}, {"Speed", 12, true, 0}, {"Request", 7, false, 118}}
+	list := s.past()
 	top := 0.0
-	for _, r := range s.T.Done {
+	for _, r := range list {
 		top = math.Max(top, r.AvgTPS())
 	}
-	var rows [][]string
 	some := func(v float64) string {
 		if v <= 0 {
 			return ""
 		}
 		return seconds(v)
 	}
-	for _, r := range s.T.Done {
-		prompt := r.Prompt
-		if prompt == 0 {
-			prompt = r.ReadTotal
-		}
+	table(c, x, y+2, w, s.H-y-4, cols, len(list), func(i int) []string {
+		r := list[i]
 		p, tok, sp := "", "", ""
-		if prompt > 0 {
-			p = commas(int64(prompt))
+		if n := r.PromptTokens(); n > 0 {
+			p = commas(int64(n))
 		}
 		if r.Tokens > 0 {
 			tok, sp = commas(int64(r.Tokens)), speed(r.AvgTPS())+" tok/s"
 		}
-		wrote := some(r.Wrote)
-		rows = append(rows, []string{bare(r.Model), long(s.Now.Sub(r.End)) + " ago", p, some(r.Waited), some(r.Read), tok, wrote, sp, track.Short(r.ID)})
-	}
-	table(c, x, y+2, w, s.H-y-4, cols, rows, func(r, col int) Style {
+		return []string{bare(r.Model), long(s.Now.Sub(r.End)) + " ago", p, some(r.Waited), some(r.Read), tok, some(r.Wrote), sp, track.Short(r.ID)}
+	}, func(r, col int) Style {
 		switch col {
 		case 0:
 			return Style{FG: th.Text}
 		case 7:
-			return Style{FG: mix(th.Out1, th.Out2, s.T.Done[r].AvgTPS()/math.Max(top, 1))}
+			return Style{FG: mix(th.Out1, th.Out2, list[r].AvgTPS()/math.Max(top, 1))}
 		}
 		return Style{FG: th.Soft}
-	}, &s.Scroll, th)
+	}, &s.Scroll, s.selected(list), th)
 }
 
 func (s *Screen) help(c *Canvas, th Theme) {
@@ -245,12 +260,17 @@ func (s *Screen) help(c *Canvas, th Theme) {
 		{"", "come out on the right. The number of dots follows the"},
 		{"", "speeds oMLX reports. A dot isn't one certain token."},
 		{"", ""},
-		{"1 2 3", "live, models, history (tab goes round)"},
+		{"1 to 4", "live, models, history, compare (tab goes round)"},
+		{"enter", "open a request, on the first and third page"},
+		{"j k", "choose a request, or scroll a list"},
+		{"s f", "sort the history, show one model only"},
 		{"[ ]", "shorter or longer charts"},
 		{"t", "next color theme"},
 		{"p", "hold the picture, recording goes on"},
-		{"j k", "scroll a list"},
 		{"q", "quit"},
+	}
+	if len(s.Servers) > 1 {
+		lines = append(lines, [2]string{"5 n", "all servers, next server"})
 	}
 	notes := s.notes()
 	w, h := min(62, s.W-4), len(lines)+4

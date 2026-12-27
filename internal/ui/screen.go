@@ -18,6 +18,8 @@ const (
 	Live View = iota
 	Models
 	History
+	Compare
+	Servers // only reachable with more than one
 	views
 )
 
@@ -42,6 +44,15 @@ type Screen struct {
 	Host    string
 	Release string
 	Notices []track.Note // about the setup rather than a reading
+	Kept    bool         // earlier requests came from a history file
+	Detail  bool         // the selected request is open
+
+	Servers []*Server
+	At      int // the one that T, NoMac, Host and Notices belong to
+
+	sel   string // the selected request
+	only  string // the one model in the history, or empty for all
+	order int    // of the history
 
 	streams map[string]*stream
 	clock   float64
@@ -49,7 +60,8 @@ type Screen struct {
 
 // NewScreen makes a screen that shows t.
 func NewScreen(t *track.Tracker) *Screen {
-	return &Screen{T: t, W: 120, H: 36, Dark: true, Span: 1, Now: time.Now(), streams: map[string]*stream{}}
+	return &Screen{T: t, W: 120, H: 36, Dark: true, Span: 1, Now: time.Now(), streams: map[string]*stream{},
+		Servers: []*Server{{T: t}}}
 }
 
 // Step moves the animation on.
@@ -122,18 +134,25 @@ func (s *Screen) Draw() *Canvas {
 		s.models(c, th)
 	case History:
 		s.history(c, th)
+	case Compare:
+		s.compare(c, th)
+	case Servers:
+		s.servers(c, th)
 	default:
 		s.live(c, th)
 	}
 	s.footer(c, th)
+	if s.Detail {
+		s.detail(c, th)
+	}
 	if s.Help {
 		s.help(c, th)
 	}
 	return c
 }
 
-func (s *Screen) state(th Theme) (string, RGB) {
-	sn := s.T.Snap
+func (s *Screen) state(t *track.Tracker, th Theme) (string, RGB) {
+	sn := t.Snap
 	switch sn.Access {
 	case omlx.Down:
 		if sn.At.IsZero() && sn.Error == "" {
@@ -156,7 +175,7 @@ func (s *Screen) state(th Theme) (string, RGB) {
 		}
 	}
 	phases := map[track.Phase]bool{}
-	for _, r := range s.T.Live {
+	for _, r := range t.Live {
 		phases[r.Phase] = true
 	}
 	switch {
@@ -184,9 +203,13 @@ func (s *Screen) header(c *Canvas, th Theme) {
 		c.Set(x+i, 0, r, Style{FG: mix(th.In2, th.Out2, float64(i)/6), Bold: true})
 	}
 	x += 9
-	word, col := s.state(th)
+	word, col := s.state(s.T, th)
 	c.Set(x, 0, '●', Style{FG: col})
 	x = c.Text(x+2, 0, word, Style{FG: th.Text}) + 2
+	if n := len(s.Servers); n > 1 {
+		x = c.Text(x, 0, cut(s.Servers[s.At].Name, 20), Style{FG: th.Out2, Bold: true}) + 1
+		x = c.Text(x, 0, fmt.Sprintf("%d of %d", s.At+1, n), Style{FG: th.Faint}) + 2
+	}
 	badge := func(t string, bg RGB) {
 		x = c.Text(x, 0, " "+t+" ", Style{FG: th.Back, BG: bg, Bold: true}) + 2
 	}
@@ -229,10 +252,30 @@ func (s *Screen) header(c *Canvas, th Theme) {
 func (s *Screen) footer(c *Canvas, th Theme) {
 	y := s.H - 1
 	x := 1
-	keys := [][2]string{{"1", "live"}, {"2", "models"}, {"3", "history"}, {"t", "theme"}, {"[ ]", "time"}, {"p", "pause"}, {"?", "help"}, {"q", "quit"}}
-	if s.W < 78 {
-		keys = append(keys[:3:3], keys[6], keys[7])
+	keys := [][2]string{{"1", "live"}, {"2", "models"}, {"3", "history"}, {"4", "compare"}}
+	if len(s.Servers) > 1 {
+		keys = append(keys, [2]string{"5", "servers"})
 	}
+	more := [][2]string{{"p", "pause"}, {"[ ]", "time"}, {"t", "theme"}}
+	switch s.View {
+	case Live:
+		more = append([][2]string{{"enter", "request"}}, more...)
+	case History:
+		more = [][2]string{{"enter", "request"}, {"s", "sort"}, {"f", "model"}, {"p", "pause"}}
+	case Compare, Servers:
+		more = more[:1]
+	}
+	last := [][2]string{{"?", "help"}, {"q", "quit"}}
+	need := func(l [][2]string) (n int) {
+		for _, k := range l {
+			n += width(k[0]) + 1 + width(k[1]) + 3
+		}
+		return n
+	}
+	for len(more) > 0 && need(keys)+need(more)+need(last) >= s.W {
+		more = more[:len(more)-1]
+	}
+	keys = append(append(keys, more...), last...)
 	for i, k := range keys {
 		ks, ws := Style{FG: th.Soft, Bold: true}, Style{FG: th.Faint}
 		if i == int(s.View) {

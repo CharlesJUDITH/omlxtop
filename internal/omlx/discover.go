@@ -24,6 +24,7 @@ type Target struct {
 	// KeyFrom names where the key came from, for messages. Never the key.
 	KeyFrom string
 	Local   bool
+	Own     bool   // Local, and on the port that oMLX's settings name
 	Base    string // oMLX's own folder
 	// Problem says what is wrong with oMLX's settings file, else it's empty. It
 	// never holds anything from the file.
@@ -144,13 +145,14 @@ func Discover(flagURL string, env Env) (Target, error) {
 		return t, errors.New("that address can't be read")
 	}
 	t.Local = isLocal(u.Hostname())
+	t.Own = t.Local && u.Port() == fmt.Sprint(port)
 
 	switch {
 	case env.Getenv("OMLXTOP_API_KEY") != "":
 		t.key, t.KeyFrom = env.Getenv("OMLXTOP_API_KEY"), "OMLXTOP_API_KEY"
 	case env.Getenv("OMLX_API_KEY") != "":
 		t.key, t.KeyFrom = env.Getenv("OMLX_API_KEY"), "OMLX_API_KEY"
-	case s.Auth.APIKey != "" && t.Local && u.Port() == fmt.Sprint(port):
+	case s.Auth.APIKey != "" && t.Own:
 		t.key, t.KeyFrom = s.Auth.APIKey, "oMLX's settings file"
 	}
 	return t, nil

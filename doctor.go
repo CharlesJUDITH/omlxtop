@@ -14,9 +14,27 @@ import (
 
 // doctor says what can be read and what can't. It prints no key and no names of
 // models, so the text can go into a bug report.
-func doctor(ctx context.Context, src *source, out io.Writer) error {
+func doctor(ctx context.Context, srcs []*source, out io.Writer) error {
 	p := func(name, f string, a ...any) { fmt.Fprintf(out, "  %-22s %s\n", name, fmt.Sprintf(f, a...)) }
-	fmt.Fprintf(out, "omlxtop %s on %s/%s\n\noMLX\n", release(), runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(out, "omlxtop %s on %s/%s\n", release(), runtime.GOOS, runtime.GOARCH)
+	src := srcs[0] // the one whose Mac is read
+	for i := len(srcs) - 1; i >= 0; i-- {
+		if srcs[i].watch != nil {
+			src = srcs[i]
+		}
+	}
+	for i, one := range srcs {
+		if len(srcs) > 1 {
+			fmt.Fprintf(out, "\noMLX %d\n", i+1)
+		} else {
+			fmt.Fprintf(out, "\noMLX\n")
+		}
+		doctorServer(ctx, one, p)
+	}
+	return doctorMac(ctx, src, p, out)
+}
+
+func doctorServer(ctx context.Context, src *source, p func(name, f string, a ...any)) {
 	p("address", "%s", src.target.URL)
 	if src.target.HasKey() {
 		p("key", "from %s", src.target.KeyFrom)
@@ -52,7 +70,9 @@ func doctor(ctx context.Context, src *source, out io.Writer) error {
 		p("requests", "%d at work, %d waiting", s.Activity.Active, s.Activity.Waiting)
 		p("answer took", "%s", s.Latency.Round(time.Millisecond))
 	}
+}
 
+func doctorMac(ctx context.Context, src *source, p func(name, f string, a ...any), out io.Writer) error {
 	fmt.Fprintf(out, "\nThis Mac\n")
 	if src.watch == nil {
 		p("sensors", "not read: %s", src.why)
