@@ -5,6 +5,12 @@
 #   MAC_CERT_P12        a "Developer ID Application" certificate, as base64
 #   MAC_CERT_PASSWORD   the password of that file
 #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   for notarytool
+#
+# To have it offered through Homebrew, make a public repository called
+# homebrew-tap, and set this secret:
+#   TAP_TOKEN           a fine-grained token that may write the contents of that
+#                       repository, and nothing else
+# Homebrew can only download from a public repository, so this one has to be too.
 name: release
 on:
   push:
@@ -16,6 +22,7 @@ jobs:
     runs-on: macos-latest
     env:
       SIGNED: ${{ secrets.MAC_CERT_P12 != '' }}
+      TAP: ${{ secrets.TAP_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -54,12 +61,23 @@ jobs:
           xcrun notarytool submit dist/*.zip --wait --apple-id "$APPLE_ID" \
             --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" | tee "$RUNNER_TEMP/notary.txt"
           grep -q 'status: Accepted' "$RUNNER_TEMP/notary.txt"
+      - run: scripts/brew.sh "${GITHUB_REF_NAME#v}" # after notarizing, since it holds the checksum
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           notes="Signed and notarized."
           if [ "$SIGNED" != true ]; then
-            notes="This build isn't signed. After unpacking, run: xattr -d com.apple.quarantine omlxtop"
+            notes="This build isn't signed. If you downloaded the zip, unpack it and run: xattr -d com.apple.quarantine omlxtop"
           fi
-          gh release create "$GITHUB_REF_NAME" dist/*.zip --verify-tag --generate-notes --notes "$notes"
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.bottle.tar.gz dist/omlxtop.rb --verify-tag --generate-notes --notes "$notes"
+      - name: Update the Homebrew tap
+        # A version such as v0.2.0-beta stays out of it.
+        if: env.TAP == 'true' && !contains(github.ref_name, '-')
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+        run: |
+          file="repos/$GITHUB_REPOSITORY_OWNER/homebrew-tap/contents/Formula/omlxtop.rb"
+          old=$(gh api "$file" --jq .sha 2>/dev/null) || old=""
+          gh api -X PUT "$file" -f message="omlxtop ${GITHUB_REF_NAME#v}" \
+            -f content="$(base64 <dist/omlxtop.rb | tr -d '\n')" ${old:+-f sha="$old"} --silent

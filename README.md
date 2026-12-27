@@ -192,6 +192,7 @@ If something looks wrong, run `omlxtop doctor` and put its output in an issue. I
 go test ./...               # everything that runs on any computer
 scripts/test-sensors.sh     # the Mac sensor calls on Linux, against a stand-in
 scripts/build.sh 0.1.0      # the Mac download in dist/
+scripts/brew.sh 0.1.0       # after that, the Homebrew formula and bottle
 scripts/pictures.sh         # the pictures in docs/
 ```
 
