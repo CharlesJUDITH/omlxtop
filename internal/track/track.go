@@ -5,6 +5,7 @@ package track
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"time"
 
@@ -95,6 +96,8 @@ type Tracker struct {
 	Peak float64   // highest total writing speed seen
 	// Every is how often oMLX is asked, when that is slower than usual.
 	Every time.Duration
+	// OnDone, when set, is told of each request that ended.
+	OnDone func(Request)
 
 	WriteTPS, ReadTPS float64 // totals right now
 
@@ -120,6 +123,17 @@ type Tracker struct {
 
 // New makes an empty tracker.
 func New() *Tracker { return &Tracker{live: map[string]*Request{}} }
+
+// Clone gives a copy to look at. It stays as it is while t takes in more, and
+// isn't meant to take in readings itself.
+func (t *Tracker) Clone() *Tracker {
+	c := *t
+	c.OnDone = nil
+	c.live = map[string]*Request{}
+	c.Live, c.Done = slices.Clone(t.Live), slices.Clone(t.Done)
+	c.points, c.power = slices.Clone(t.points), slices.Clone(t.power)
+	return &c
+}
 
 // Snapshot takes in a new picture of oMLX.
 func (t *Tracker) Snapshot(s omlx.Snapshot, now time.Time) {
@@ -221,6 +235,9 @@ func (t *Tracker) Snapshot(s omlx.Snapshot, now time.Time) {
 		t.mixed = true // its last tokens were never seen
 		r.End = now
 		t.Done = append([]Request{*r}, t.Done...)
+		if t.OnDone != nil {
+			t.OnDone(*r)
+		}
 	}
 	if len(t.Done) > keepDone {
 		t.Done = t.Done[:keepDone]

@@ -100,8 +100,33 @@ func TestDemoIgnoresTheRealSettings(t *testing.T) {
 	}
 }
 
+func TestOptionsBeforeTheCommand(t *testing.T) {
+	var out bytes.Buffer
+	if err := run([]string{"--theme", "reef", "version"}, &out); err != nil || !strings.HasPrefix(out.String(), "omlxtop ") {
+		t.Errorf("%q, %v", out.String(), err)
+	}
+	if err := run([]string{"--theme", "reef", "nope"}, &out); err == nil || !strings.Contains(err.Error(), "isn't a command") {
+		t.Errorf("error = %v", err)
+	}
+}
+
+func TestHistoryAndNoMac(t *testing.T) {
+	url := pretendServer(t)
+	path := filepath.Join(t.TempDir(), "history.csv")
+	var out bytes.Buffer
+	if err := run([]string{"--json", "--count", "1", "--no-mac", "--history", path, "--url", url}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), `"mac":`) {
+		t.Error("--no-mac still reads the Mac")
+	}
+	if raw, err := os.ReadFile(path); err != nil || !strings.HasPrefix(string(raw), "ended,model,") {
+		t.Errorf("the history file holds %q, %v", raw, err)
+	}
+}
+
 func TestBadCommandLines(t *testing.T) {
-	for _, args := range [][]string{{"nope"}, {"--nope"}, {"--theme", "nope"}, {"--url", "ftp://x"}, {"demo", "extra"}} {
+	for _, args := range [][]string{{"nope"}, {"demo", "--history", "x.csv"}, {"--once", "--history", "x.csv"}, {"--nope"}, {"--theme", "nope"}, {"--url", "ftp://x"}, {"demo", "extra"}} {
 		if err := run(args, &bytes.Buffer{}); err == nil {
 			t.Errorf("%v was accepted", args)
 		}

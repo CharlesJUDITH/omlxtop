@@ -45,6 +45,27 @@ func TestALifeOfARequest(t *testing.T) {
 	}
 }
 
+func TestACloneStandsStill(t *testing.T) {
+	k := New()
+	ended := 0
+	k.OnDone = func(Request) { ended++ }
+	k.Snapshot(snap(0, writing(25, 25)), at(0))
+	k.Sample(mac.Sample{GPUPercent: p(10.0)}, at(0))
+	still := k.Clone()
+	k.Sample(mac.Sample{GPUPercent: p(90.0)}, at(0.5))
+	k.Snapshot(snap(1, writing(75, 50)), at(1))
+	if len(still.Live) != 1 || still.Live[0].Tokens != 25 || still.WriteTPS != 25 {
+		t.Errorf("the clone's requests changed: %+v", still.Live)
+	}
+	if got := still.points[0].GPU; got != 10 {
+		t.Errorf("the clone's chart changed to %v", got)
+	}
+	k.Snapshot(snap(2), at(2))
+	if len(k.Done) != 1 || len(still.Done) != 0 || ended != 1 {
+		t.Errorf("done %d, in the clone %d, told of %d", len(k.Done), len(still.Done), ended)
+	}
+}
+
 func TestTheSameIDInTwoModelsIsTwoRequests(t *testing.T) {
 	k := New()
 	a, b := writing(5, 10), writing(9, 20)

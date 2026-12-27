@@ -57,6 +57,8 @@ Options:
   --once               print one picture and stop
   --json               print one line of JSON for each reading
   --count N            stop --json after N lines
+  --history FILE       keep finished requests in this CSV file, and show them again next time
+  --no-mac             leave out this Mac's readings, for an oMLX reached through a tunnel
   --version
 
 The key comes from OMLXTOP_API_KEY, OMLX_API_KEY or oMLX's own settings file.
@@ -70,8 +72,12 @@ type options struct {
 	fps, count  int
 	once, json  bool
 	demo        bool
+	noMac       bool
+	history     string
 	showVersion bool
 }
+
+const keyInClear = "oMLX's key goes to that computer without encryption. Use https://, or an SSH tunnel together with --no-mac."
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == mac.HelperArg {
@@ -99,7 +105,38 @@ func main() {
 	}
 }
 
-func run(args []string, out io.Writer) error {
+// askColor asks the terminal for its background, and waits a moment for the answer.
+type askColor struct{ dark bool }
+
+type tooLate struct{}
+
+func (a *askColor) Init() tea.Cmd {
+	return tea.Batch(tea.RequestBackgroundColor, tea.Tick(500*time.Millisecond, func(time.Time) tea.Msg { return tooLate{} }))
+}
+
+func (a *askColor) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		a.dark = msg.IsDark()
+		return a, tea.Quit
+	case tooLate, tea.KeyPressMsg:
+		return a, tea.Quit
+	}
+	return a, nil
+}
+
+func (a *askColor) View() tea.View { return tea.NewView("") }
+
+// darkWindow says whether the terminal is dark, and yes when it doesn't tell.
+func darkWindow(ctx context.Context) bool {
+	a := &askColor{dark: true}
+	if term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
+		_, _ = tea.NewProgram(a, tea.WithContext(ctx)).Run()
+	}
+	return a.dark
+}
+
+func run(args []string, out io.Writer) (failed error) {
 	var o options
 	command := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -117,8 +154,16 @@ func run(args []string, out io.Writer) error {
 	f.BoolVar(&o.once, "once", false, "")
 	f.BoolVar(&o.json, "json", false, "")
 	f.BoolVar(&o.demo, "demo", false, "")
+	f.BoolVar(&o.noMac, "no-mac", false, "")
+	f.StringVar(&o.history, "history", "", "")
 	f.BoolVar(&o.showVersion, "version", false, "")
-	if err := f.Parse(args); err != nil {
+	err := f.Parse(args)
+	if err == nil && command == "" && f.NArg() > 0 {
+		// The command may also come after options.
+		command = f.Arg(0)
+		err = f.Parse(f.Args()[1:])
+	}
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(out, usage)
 			return err
@@ -147,6 +192,9 @@ func run(args []string, out io.Writer) error {
 	if theme < 0 {
 		return fmt.Errorf("no theme is called %q. There are %s", o.theme, strings.Join(ui.ThemeNames(), ", "))
 	}
+	if o.history != "" && (o.demo || o.once || command == "doctor") {
+		return errors.New("--history works with the live view and --json, on real data")
+	}
 	o.interval = max(o.interval, 200*time.Millisecond)
 	o.fps = min(max(o.fps, 1), 60)
 
@@ -162,16 +210,34 @@ func run(args []string, out io.Writer) error {
 	if command == "doctor" {
 		return doctor(ctx, src, out)
 	}
-	if o.json {
-		return stream(ctx, src, o, out)
+	t := track.New()
+	t.Every = o.interval
+	if o.history != "" {
+		l, old, err := track.OpenLog(o.history)
+		if err != nil {
+			return err
+		}
+		t.Done, t.OnDone = old, l.Add
+		defer func() { failed = errors.Join(failed, l.Close()) }()
 	}
-	s := ui.NewScreen(track.New())
-	s.T.Every = o.interval
+	if src.target.KeyInClear() && (o.json || o.once) {
+		fmt.Fprintln(os.Stderr, "omlxtop:", keyInClear)
+	}
+	if o.json {
+		return stream(ctx, src, t, o, out)
+	}
+	s := ui.NewScreen(t)
+	if src.target.KeyInClear() {
+		s.Notices = append(s.Notices, track.Note{Level: track.Warn, Text: keyInClear})
+	}
 	s.Theme, s.Sample, s.NoMac, s.Host, s.Release = theme, o.demo, src.why, src.host, release()
 	if o.light {
 		s.Dark = false
 	}
 	if o.once {
+		if !o.light && !o.dark && out == io.Writer(os.Stdout) {
+			s.Dark = darkWindow(ctx)
+		}
 		return once(ctx, src, s, o, out)
 	}
 	p := tea.NewProgram(&ui.App{S: s, FPS: o.fps, Fixed: o.light || o.dark}, tea.WithContext(ctx), tea.WithFPS(o.fps))
@@ -229,6 +295,8 @@ func open(o options) (*source, error) {
 		switch {
 		case !mac.Supported:
 			s.why = "this isn't a Mac"
+		case o.noMac:
+			s.why = "left out with --no-mac"
 		case !s.target.Local:
 			s.why = "oMLX runs on another computer"
 		case err != nil:
@@ -293,12 +361,10 @@ type line struct {
 }
 
 // stream prints readings as JSON, one line a second or slower.
-func stream(ctx context.Context, src *source, o options, out io.Writer) error {
+func stream(ctx context.Context, src *source, t *track.Tracker, o options, out io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var mu sync.Mutex
-	t := track.New()
-	t.Every = o.interval
 	haveMac, haveSnap := src.watch == nil, false
 	src.start(ctx, o.interval,
 		func(x omlx.Snapshot) { mu.Lock(); defer mu.Unlock(); t.Snapshot(x, time.Now()); haveSnap = true },

@@ -126,6 +126,7 @@ func TestServerStates(t *testing.T) {
 	}{
 		{"before the first answer", omlx.Snapshot{URL: "http://127.0.0.1:8000"}, []string{"connecting", "Looking for oMLX at http://127.0.0.1:8000"}},
 		{"down", omlx.Snapshot{URL: "http://127.0.0.1:8000", Error: "nothing is listening there", Hint: "Start oMLX"}, []string{"offline", "No oMLX at", "nothing is listening there", "Start oMLX"}},
+		{"failing", omlx.Snapshot{Failing: true, Error: "oMLX answered with error 500", Hint: "omlxtop keeps trying."}, []string{"not answering", "oMLX is running, but its live page fails", "error 500", "keeps trying"}},
 		{"basic", omlx.Snapshot{At: now, Access: omlx.Basic, Error: "oMLX refused the key", Hint: "main API key", Status: &omlx.Status{LoadedModels: []string{"a/b"}, Active: 2, MemUsed: 5 << 30, MemMax: 9 << 30}},
 			[]string{"keeps its live view closed", "main API key", "It has b loaded, and 2 requests are at work"}},
 		{"nothing loaded", omlx.Snapshot{At: now, Access: omlx.Full, Activity: &omlx.Activity{}}, []string{"no model loaded", "No model loaded", "No requests"}},
@@ -294,6 +295,64 @@ func TestAnIdleScreenRests(t *testing.T) {
 	a.Update(SnapshotMsg(omlx.Snapshot{At: now.Add(1), Access: omlx.Full, Activity: &omlx.Activity{Models: []omlx.Model{{ID: "m", Generating: []omlx.Write{{ID: "r", TPS: 9}}}}}}))
 	if !a.fast {
 		t.Error("work should wake the screen at once")
+	}
+}
+
+func TestPauseHoldsThePictureAndGoesOnRecording(t *testing.T) {
+	write := func(at time.Time, m ...omlx.Model) SnapshotMsg {
+		return SnapshotMsg(omlx.Snapshot{At: at, Access: omlx.Full, Activity: &omlx.Activity{Models: m}})
+	}
+	model := func(id string) omlx.Model {
+		return omlx.Model{ID: "m", Generating: []omlx.Write{{ID: id, Tokens: 9, TPS: 9}}}
+	}
+	now := time.Now()
+	a := &App{S: NewScreen(track.New()), FPS: 20}
+	a.Init()
+	pause := tea.KeyPressMsg{Code: 'p', Text: "p"}
+	a.Update(write(now, model("first")))
+	a.Update(pause)
+	before := a.S.Draw().Plain()
+	// A whole request comes and goes while the picture stands still.
+	a.Update(write(now.Add(1), model("second")))
+	a.Update(write(now.Add(2)))
+	busy := 50.0
+	a.Update(SampleMsg(mac.Sample{Source: "sensors", GPUPercent: &busy}))
+	if a.S.Draw().Plain() != before {
+		t.Error("the paused picture changed")
+	}
+	a.Update(pause)
+	if len(a.S.T.Done) != 2 || len(a.S.T.Live) != 0 || a.S.T.Mac.GPUPercent == nil {
+		t.Errorf("after the pause: %d done, %d live", len(a.S.T.Done), len(a.S.T.Live))
+	}
+}
+
+func TestModelsWithoutAStreamAreCounted(t *testing.T) {
+	now := time.Now()
+	s := NewScreen(track.New())
+	s.Now = now
+	var ms []omlx.Model
+	for _, id := range []string{"a", "b", "c", "d"} {
+		ms = append(ms, omlx.Model{ID: id, Active: 1, Generating: []omlx.Write{{ID: "r" + id, Tokens: 9, TPS: 9}}})
+	}
+	for _, c := range []struct {
+		models, h int
+		want      string
+	}{{4, 40, "4 requests, 2 more models at work"}, {3, 40, "3 requests, 1 more model at work"}, {2, 40, ""}, {2, 24, "2 requests, 1 more model at work"}, {1, 24, ""}} {
+		s.T.Snapshot(omlx.Snapshot{At: now.Add(time.Duration(c.models * c.h)), Access: omlx.Full, Activity: &omlx.Activity{Models: ms[:c.models]}}, now)
+		s.W, s.H = 120, c.h
+		out := s.Draw().Plain()
+		if c.want == "" && strings.Contains(out, "more model") || !strings.Contains(out, c.want) {
+			t.Errorf("%d models, %d rows: want %q in:\n%s", c.models, c.h, c.want, out)
+		}
+	}
+}
+
+func TestNoticesShow(t *testing.T) {
+	s := NewScreen(track.New())
+	s.Notices = []track.Note{{Level: track.Warn, Text: "Mind the key."}}
+	s.T.Snapshot(omlx.Snapshot{At: s.Now, Access: omlx.Full, Activity: &omlx.Activity{}}, s.Now)
+	if !strings.Contains(s.Draw().Plain(), "Mind the key.") {
+		t.Error("a notice doesn't show")
 	}
 }
 

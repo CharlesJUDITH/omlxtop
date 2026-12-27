@@ -41,6 +41,7 @@ type Screen struct {
 	Scroll  int
 	Host    string
 	Release string
+	Notices []track.Note // about the setup rather than a reading
 
 	streams map[string]*stream
 	clock   float64
@@ -137,6 +138,9 @@ func (s *Screen) state(th Theme) (string, RGB) {
 	case omlx.Down:
 		if sn.At.IsZero() && sn.Error == "" {
 			return "connecting", th.Faint
+		}
+		if sn.Failing {
+			return "not answering", th.Warn
 		}
 		return "offline", th.Bad
 	case omlx.Health, omlx.Basic:
@@ -302,13 +306,18 @@ func (s *Screen) live(c *Canvas, th Theme) {
 		y = s.closed(c, x, y, w, hero, th)
 	} else {
 		list := heroes(s.T.Snap.Activity)
-		moving := 0
+		var moving []omlx.Model
 		for _, m := range list {
 			if r, w := rates(m); r+w > 0 || m.Loading {
-				moving++
+				moving = append(moving, m)
 			}
 		}
-		if moving >= 2 && hero >= 7 {
+		if len(moving) > 0 {
+			list = moving
+		}
+		shown := 1
+		if len(moving) >= 2 && hero >= 7 {
+			shown = 2
 			// A steady order, whichever of the two is busier just now.
 			if list[0].ID > list[1].ID {
 				list[0], list[1] = list[1], list[0]
@@ -335,7 +344,7 @@ func (s *Screen) live(c *Canvas, th Theme) {
 		case s.H >= 20:
 			rows = 2
 		}
-		y = s.requests(c, x, y, w, rows, th)
+		y = s.requests(c, x, y, w, rows, len(moving)-shown, th)
 	}
 	if y+3 < bottom {
 		if s.H >= 28 {
@@ -370,11 +379,14 @@ func (s *Screen) live(c *Canvas, th Theme) {
 	s.note(c, x, bottom, w, th)
 }
 
+// notes puts what stands out in the readings before what is always so.
+func (s *Screen) notes() []track.Note { return append(s.T.Notes(s.Now), s.Notices...) }
+
 func (s *Screen) note(c *Canvas, x, y, w int, th Theme) {
 	if s.T.Snap.Access != omlx.Full {
 		return
 	}
-	notes := s.T.Notes(s.Now)
+	notes := s.notes()
 	if len(notes) == 0 {
 		return
 	}
@@ -408,6 +420,8 @@ func (s *Screen) closed(c *Canvas, x, y, w, h int, th Theme) int {
 	switch {
 	case sn.Access == omlx.Down && sn.Error == "":
 		lines = append(lines, "Looking for oMLX at "+sn.URL)
+	case sn.Failing:
+		lines = append(lines, "oMLX is running, but its live page fails", "What happened: "+sn.Error+".", sn.Hint)
 	case sn.Access == omlx.Down:
 		lines = append(lines, "No oMLX at "+sn.URL, "What happened: "+sn.Error+".", sn.Hint)
 	default:
@@ -421,7 +435,7 @@ func (s *Screen) closed(c *Canvas, x, y, w, h int, th Theme) int {
 		}
 	}
 	col := th.Warn
-	if sn.Access == omlx.Down {
+	if sn.Access == omlx.Down && !sn.Failing {
 		col = th.Bad
 	}
 	if sn.Error == "" {

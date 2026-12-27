@@ -23,10 +23,20 @@ func doctor(ctx context.Context, src *source, out io.Writer) error {
 	} else {
 		p("key", "none found")
 	}
+	if src.target.Problem != "" {
+		p("settings", "%s", src.target.Problem)
+	}
+	if src.target.KeyInClear() {
+		p("warning", "%s", keyInClear)
+	}
 	s := src.client.Poll(ctx)
 	switch s.Access {
 	case omlx.Down:
-		p("answer", "none: %s", s.Error)
+		if s.Failing {
+			p("live view", "oMLX is running, but the page fails: %s", s.Error)
+		} else {
+			p("answer", "none: %s", s.Error)
+		}
 		p("what to do", "%s", s.Hint)
 	case omlx.Full:
 		p("live view", "open")
@@ -48,7 +58,8 @@ func doctor(ctx context.Context, src *source, out io.Writer) error {
 		p("sensors", "not read: %s", src.why)
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	// Long enough for a sensor process that hangs and the commands after it.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	got := make(chan mac.Sample, 16)
 	go src.watch(ctx, func(m mac.Sample) {
@@ -63,7 +74,7 @@ func doctor(ctx context.Context, src *source, out io.Writer) error {
 		select {
 		case m = <-got:
 		case <-ctx.Done():
-			p("sensors", "no reading within 20 seconds")
+			p("sensors", "no reading within 30 seconds")
 			return nil
 		}
 	}

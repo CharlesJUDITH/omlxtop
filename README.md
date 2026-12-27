@@ -25,7 +25,7 @@ go build -o omlxtop .
 
 omlxtop needs no admin rights and nothing else installed.
 
-A copy of the program that you downloaded instead of building isn't signed by Apple, so macOS blocks it until you run this once:
+If the notes of a release say that it isn't signed, macOS blocks the download until you run this once:
 
 ```bash
 xattr -d com.apple.quarantine omlxtop
@@ -46,7 +46,7 @@ omlxtop --json     # one line of JSON for each reading
 | `1` `2` `3` | live, models, history |
 | `[` `]` | shorter or longer charts, from 1 to 30 minutes |
 | `t` | next color theme: ember, reef, signal, paper |
-| `p` | pause |
+| `p` | hold the picture, while recording goes on |
 | `j` `k` | scroll a list |
 | `?` | help |
 | `q` | quit |
@@ -61,10 +61,19 @@ For oMLX on another computer:
 
 ```bash
 export OMLXTOP_API_KEY=...
-omlxtop --url http://my-mac:8000
+ssh -N -L 8001:127.0.0.1:8000 my-mac &
+omlxtop --url http://127.0.0.1:8001 --no-mac
 ```
 
-The readings of the Mac itself are then left out, because they would be those of the wrong computer.
+The tunnel keeps the key from crossing the network in the clear. `--no-mac` leaves out the readings of the Mac, because they would be those of the wrong computer. If oMLX has HTTPS set up, `--url https://...` works without a tunnel. Plain `http://` to another computer works too, but anyone on the way can read the key, and omlxtop warns about it.
+
+### Keep the history
+
+```bash
+omlxtop --history ~/omlxtop.csv
+```
+
+This adds each finished request to a CSV file, and shows the last 200 again next time. The file holds model names, request ids, counts and times. Without the option, nothing is written.
 
 ## What it shows, and where it comes from
 
@@ -120,6 +129,8 @@ scripts/test-sensors.sh     # the Mac sensor calls on Linux, against a stand-in
 scripts/build.sh 0.1.0      # the Mac download in dist/
 scripts/pictures.sh         # the pictures in docs/
 ```
+
+Pushing a tag such as `v0.1.0` makes a release. It's signed and notarized when the repository has the secrets named in `.github/workflows/release.yml`.
 
 `internal/omlx` reads the server, `internal/mac` the sensors, `internal/track` keeps history and works out warnings, `internal/ui` draws, and `internal/demo` is the pretend server.
 

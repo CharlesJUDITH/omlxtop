@@ -254,7 +254,9 @@ func (s *Screen) loadBar(c *Canvas, x, y, w int, m *omlx.Model, th Theme) {
 	}
 }
 
-func (s *Screen) requests(c *Canvas, x, y, w, rows int, th Theme) int {
+// requests lists what is under way. hidden is how many models at work have no
+// stream of their own above.
+func (s *Screen) requests(c *Canvas, x, y, w, rows, hidden int, th Theme) int {
 	right := ""
 	if n := len(s.T.Live); n > 0 {
 		word := "requests"
@@ -262,6 +264,16 @@ func (s *Screen) requests(c *Canvas, x, y, w, rows int, th Theme) int {
 			word = "request"
 		}
 		right = fmt.Sprintf("%d %s", n, word)
+	}
+	if hidden > 0 {
+		word := "models"
+		if hidden == 1 {
+			word = "model"
+		}
+		if right != "" {
+			right += ", "
+		}
+		right += fmt.Sprintf("%d more %s at work", hidden, word)
 	}
 	heading(c, x, y, w, "Now", right, th)
 	y++

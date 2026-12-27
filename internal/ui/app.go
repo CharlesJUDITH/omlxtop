@@ -7,6 +7,7 @@ import (
 
 	"github.com/CharlesJUDITH/omlxtop/internal/mac"
 	"github.com/CharlesJUDITH/omlxtop/internal/omlx"
+	"github.com/CharlesJUDITH/omlxtop/internal/track"
 )
 
 // SnapshotMsg and SampleMsg carry new readings to the screen.
@@ -21,6 +22,10 @@ type App struct {
 	S     *Screen
 	FPS   int
 	Fixed bool // the person chose light or dark
+
+	// behind is the real tracker while the screen is paused. It goes on taking
+	// readings, and S.T is a copy that stands still.
+	behind *track.Tracker
 
 	last  time.Time
 	frame int  // the frame being waited for; older ones are ignored
@@ -58,6 +63,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case SnapshotMsg:
 		if s.Paused {
+			a.behind.Snapshot(omlx.Snapshot(msg), time.Now())
 			return a, nil
 		}
 		s.Now = time.Now()
@@ -68,10 +74,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, a.wait(true)
 		}
 	case SampleMsg:
-		if !s.Paused {
-			s.Now = time.Now()
-			s.T.Sample(mac.Sample(msg), s.Now)
+		if s.Paused {
+			a.behind.Sample(mac.Sample(msg), time.Now())
+			return a, nil
 		}
+		s.Now = time.Now()
+		s.T.Sample(mac.Sample(msg), s.Now)
 	case frameMsg:
 		if msg.id != a.frame {
 			return a, nil
@@ -134,10 +142,14 @@ func (a *App) key(k string) (tea.Model, tea.Cmd) {
 		s.Scroll = max(0, s.Scroll-1)
 	case "p", "space":
 		s.Paused = !s.Paused
-		if !s.Paused {
-			a.last = time.Now()
-			return a, a.wait(true)
+		if s.Paused {
+			a.behind, s.T = s.T, s.T.Clone()
+			return a, nil
 		}
+		s.T, a.behind = a.behind, nil
+		s.Now = time.Now()
+		a.last = s.Now
+		return a, a.wait(true)
 	}
 	return a, nil
 }

@@ -248,11 +248,11 @@ func (s *Screen) help(c *Canvas, th Theme) {
 		{"1 2 3", "live, models, history (tab goes round)"},
 		{"[ ]", "shorter or longer charts"},
 		{"t", "next color theme"},
-		{"p", "pause and go on"},
+		{"p", "hold the picture, recording goes on"},
 		{"j k", "scroll a list"},
 		{"q", "quit"},
 	}
-	notes := s.T.Notes(s.Now)
+	notes := s.notes()
 	w, h := min(62, s.W-4), len(lines)+4
 	if len(notes) > 0 && s.H >= h+len(notes)*2+4 {
 		h += 1 + 2*len(notes)
