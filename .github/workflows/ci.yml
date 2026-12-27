@@ -27,3 +27,24 @@ jobs:
       - name: Sensors on a real macOS
         if: runner.os == 'macOS'
         run: go run . doctor
+  downloads:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.27.x
+          check-latest: true
+      - name: Build what a release would, without publishing it
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: release --snapshot --clean
+      - name: Try the Linux download and the Homebrew package
+        run: |
+          version=$(jq -r .version dist/metadata.json)
+          tar -xzf "dist/omlxtop_${version}_linux_amd64.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/omlxtop_${version}_linux_amd64/omlxtop" demo --once --dark | grep 'SAMPLE DATA'
+          scripts/brew.sh "$version"

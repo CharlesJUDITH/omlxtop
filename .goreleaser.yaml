@@ -1,0 +1,54 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+#
+# Builds the downloads of a release. To try it without publishing anything:
+#
+#   goreleaser release --snapshot --clean
+version: 2
+project_name: omlxtop
+
+builds:
+  - env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    # The sensors need Apple silicon. On Linux, omlxtop watches the oMLX of a Mac.
+    targets: [darwin_arm64, linux_amd64, linux_arm64]
+
+archives:
+  - name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: true
+    formats: [tar.gz]
+    format_overrides:
+      - goos: darwin
+        formats: [zip]
+    files: [README.md, LICENSE, THIRD_PARTY_LICENSES.txt]
+
+checksum:
+  name_template: checksums.txt
+
+# Only when the secrets named in .github/workflows/release.yml are there.
+notarize:
+  macos:
+    - enabled: '{{ isEnvSet "MACOS_SIGN_P12" }}'
+      sign:
+        certificate: "{{ .Env.MACOS_SIGN_P12 }}"
+        password: "{{ .Env.MACOS_SIGN_PASSWORD }}"
+      notarize:
+        issuer_id: "{{ .Env.MACOS_NOTARY_ISSUER_ID }}"
+        key_id: "{{ .Env.MACOS_NOTARY_KEY_ID }}"
+        key: "{{ .Env.MACOS_NOTARY_KEY }}"
+        wait: true
+        timeout: 20m
+
+changelog:
+  use: git
+  sort: asc
+
+release:
+  # The workflow adds the Homebrew bottle and then makes it public.
+  draft: true
+  prerelease: auto
+  footer: >-
+    {{ if isEnvSet "MACOS_SIGN_P12" }}The Mac download is signed and notarized.{{ else }}The
+    Mac download isn't signed. If you got the zip with a browser, unpack it and run:
+    `xattr -d com.apple.quarantine omlxtop`{{ end }}

@@ -1,10 +1,12 @@
-# Makes a release from a tag such as v0.1.0.
+# Makes a release from a tag such as v0.1.0: GoReleaser builds the downloads as
+# .goreleaser.yaml says, then the Homebrew package is added.
 #
-# To have it signed and notarized, set these repository secrets. Without them
-# the release is still made, and its notes say that it isn't signed.
-#   MAC_CERT_P12        a "Developer ID Application" certificate, as base64
-#   MAC_CERT_PASSWORD   the password of that file
-#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   for notarytool
+# To have the Mac download signed and notarized, set these repository secrets.
+# Without them the release is still made, and its notes say that it isn't signed.
+#   MACOS_SIGN_P12            a "Developer ID Application" certificate, as base64
+#   MACOS_SIGN_PASSWORD       the password of that file
+#   MACOS_NOTARY_KEY          an App Store Connect API key (.p8), as base64
+#   MACOS_NOTARY_KEY_ID, MACOS_NOTARY_ISSUER_ID   which key it is
 #
 # To have it offered through Homebrew, make a public repository called
 # homebrew-tap, and set this secret:
@@ -21,56 +23,35 @@ jobs:
   release:
     runs-on: macos-latest
     env:
-      SIGNED: ${{ secrets.MAC_CERT_P12 != '' }}
       TAP: ${{ secrets.TAP_TOKEN != '' }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the release notes list the commits since the last tag
       - uses: actions/setup-go@v5
         with:
           go-version: 1.27.x
           check-latest: true
       - run: go vet ./...
       - run: go test -race ./...
-      - name: Get the certificate ready
-        if: env.SIGNED == 'true'
+      - name: Build, and make a draft release
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: release --clean
         env:
-          CERT: ${{ secrets.MAC_CERT_P12 }}
-          CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          GITHUB_TOKEN: ${{ github.token }}
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+      - run: scripts/brew.sh "${GITHUB_REF_NAME#v}"
+      - name: Add the Homebrew package, and make the release public
         run: |
-          keychain="$RUNNER_TEMP/sign.keychain-db"
-          pass=$(uuidgen)
-          printf '%s' "$CERT" | base64 --decode >"$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$pass" "$keychain"
-          security set-keychain-settings -lut 3600 "$keychain"
-          security unlock-keychain -p "$pass" "$keychain"
-          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -k "$keychain" -T /usr/bin/codesign
-          rm "$RUNNER_TEMP/cert.p12"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" login.keychain-db
-          id=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ {print $2; exit}')
-          test -n "$id"
-          echo "SIGN_IDENTITY=$id" >>"$GITHUB_ENV"
-      - run: scripts/build.sh "${GITHUB_REF_NAME#v}"
-      - name: Notarize
-        if: env.SIGNED == 'true'
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: |
-          xcrun notarytool submit dist/*.zip --wait --apple-id "$APPLE_ID" \
-            --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" | tee "$RUNNER_TEMP/notary.txt"
-          grep -q 'status: Accepted' "$RUNNER_TEMP/notary.txt"
-      - run: scripts/brew.sh "${GITHUB_REF_NAME#v}" # after notarizing, since it holds the checksum
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          notes="Signed and notarized."
-          if [ "$SIGNED" != true ]; then
-            notes="This build isn't signed. If you downloaded the zip, unpack it and run: xattr -d com.apple.quarantine omlxtop"
-          fi
-          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.bottle.tar.gz dist/omlxtop.rb --verify-tag --generate-notes --notes "$notes"
+          gh release upload "$GITHUB_REF_NAME" dist/*.bottle.tar.gz dist/omlxtop.rb
+          gh release edit "$GITHUB_REF_NAME" --draft=false
       - name: Update the Homebrew tap
         # A version such as v0.2.0-beta stays out of it.
         if: env.TAP == 'true' && !contains(github.ref_name, '-')

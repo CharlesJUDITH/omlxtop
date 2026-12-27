@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes what Homebrew needs for a release, after scripts/build.sh: the formula
+# Makes what Homebrew needs for a release, after GoReleaser: the formula
 # dist/omlxtop.rb and a bottle, which is a package that is ready to use. Without
 # the bottle, Homebrew asks people to install Apple's developer tools first.
 #
@@ -18,9 +18,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 keg="$work/omlxtop/$version"
 mkdir -p "$keg/bin" "$keg/share/doc/omlxtop"
-cp "dist/$name/omlxtop" "$keg/bin/"
-cp "dist/$name/LICENSE" "$keg/"
-cp "dist/$name/README.md" "dist/$name/THIRD_PARTY_LICENSES.txt" "$keg/share/doc/omlxtop/"
+unzip -q "dist/$name.zip" -d "$work" # from the zip, so that it's signed when the zip is
+cp "$work/$name/omlxtop" "$keg/bin/"
+cp "$work/$name/LICENSE" "$keg/"
+cp "$work/$name/README.md" "$work/$name/THIRD_PARTY_LICENSES.txt" "$keg/share/doc/omlxtop/"
 COPYFILE_DISABLE=1 tar -czf "dist/$bottle" -C "$work" omlxtop
 
 cat >dist/omlxtop.rb <<END

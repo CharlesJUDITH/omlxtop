@@ -10,7 +10,9 @@ Prompt tokens run in from the left, and written tokens come out on the right. Th
 
 ## Install
 
-You need a Mac with Apple silicon and oMLX. With [Go](https://go.dev/dl/) 1.27 or newer:
+You need a Mac with Apple silicon and oMLX. Ready-made programs are on the [releases page](https://github.com/CharlesJUDITH/omlxtop/releases): `darwin_arm64` is for the Mac. The `linux` ones have no sensors, but can watch the oMLX of a Mac from another computer with `--url`.
+
+With [Go](https://go.dev/dl/) 1.27 or newer:
 
 ```bash
 go install github.com/CharlesJUDITH/omlxtop@latest
@@ -25,7 +27,7 @@ go build -o omlxtop .
 
 omlxtop needs no admin rights and nothing else installed.
 
-If the notes of a release say that it isn't signed, macOS blocks the download until you run this once:
+If the notes of a release say that it isn't signed, macOS blocks a zip from the browser until you unpack it and run this once:
 
 ```bash
 xattr -d com.apple.quarantine omlxtop
@@ -191,12 +193,11 @@ If something looks wrong, run `omlxtop doctor` and put its output in an issue. I
 ```bash
 go test ./...               # everything that runs on any computer
 scripts/test-sensors.sh     # the Mac sensor calls on Linux, against a stand-in
-scripts/build.sh 0.1.0      # the Mac download in dist/
-scripts/brew.sh 0.1.0       # after that, the Homebrew formula and bottle
+goreleaser release --snapshot --clean   # the downloads in dist/, without publishing them
 scripts/pictures.sh         # the pictures in docs/
 ```
 
-Pushing a tag such as `v0.1.0` makes a release. It's signed and notarized when the repository has the secrets named in `.github/workflows/release.yml`.
+Pushing a tag such as `v0.1.0` makes a release with [GoReleaser](https://goreleaser.com), as `.goreleaser.yaml` says. It's signed and notarized when the repository has the secrets named in `.github/workflows/release.yml`.
 
 `internal/omlx` reads the server, `internal/mac` the sensors, `internal/track` keeps history and works out warnings, `internal/ui` draws, `internal/notify` sends notifications, `internal/prom` writes the numbers for Prometheus, and `internal/demo` is the pretend server.
 
