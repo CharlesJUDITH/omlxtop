@@ -1,6 +1,9 @@
 # Makes a release from a tag such as v0.1.0: GoReleaser builds the downloads as
 # .goreleaser.yaml says, then the Homebrew package is added.
 #
+# It runs on Linux, since GitHub is often short of Macs. The tests on a Mac are
+# in ci.yml, so push the tag once ci has passed on its commit.
+#
 # To have the Mac download signed and notarized, set these repository secrets.
 # Without them the release is still made, and its notes say that it isn't signed.
 #   MACOS_SIGN_P12            a "Developer ID Application" certificate, as base64
@@ -19,13 +22,21 @@ on:
     tags: ["v*"]
 permissions:
   contents: write
+  actions: read # to see how ci went
 jobs:
   release:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     env:
       TAP: ${{ secrets.TAP_TOKEN != '' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: See that ci passed on this commit, also on a Mac
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success" --jq .total_count)
+          if [ "$passed" = 0 ]; then
+            echo "::error::ci hasn't passed on this commit. Once it has, run this job again."
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the release notes list the commits since the last tag
