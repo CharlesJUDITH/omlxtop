@@ -35,7 +35,9 @@ func (y *Tally) add(r Request) {
 	if r.ReadDone > 0 && r.Read >= 0.5 {
 		push(&y.reads, float64(r.ReadDone)/r.Read)
 	}
-	push(&y.waits, r.Waited)
+	if !r.FromLog { // the log doesn't tell how long it waited
+		push(&y.waits, r.Waited)
+	}
 	y.joules += r.Joules
 	y.energyTokens += r.EnergyTokens
 }
@@ -137,7 +139,10 @@ type spent struct {
 	waiting, reading, writing float64
 }
 
-const hintWindow = time.Minute
+const (
+	hintWindow     = time.Minute
+	readingPrompts = "Reading prompts"
+)
 
 // spend notes what the requests did since the reading before.
 func (t *Tracker) spend(now time.Time) {
@@ -175,7 +180,7 @@ func (t *Tracker) Bottleneck(now time.Time) (what string, share float64, ok bool
 	case w >= all/2:
 		return "Waiting in the queue", w / all, true
 	case r >= all/2:
-		return "Reading prompts", r / all, true
+		return readingPrompts, r / all, true
 	}
 	return "", 0, false
 }

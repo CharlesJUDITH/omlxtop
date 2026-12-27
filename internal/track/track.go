@@ -55,6 +55,11 @@ type Request struct {
 	Joules       float64
 	EnergyTokens int
 
+	Finish  string  // why the answer ended, as oMLX's log says: stop, length, ...
+	TTFT    float64 // seconds to the first token, when the log says
+	FromLog bool    // too short to be seen live, so only the log knows it
+	inLog   bool    // joined with its line in the log
+
 	Server string // where it ran, in a history file
 
 	sum          float64 // readings on their way into Trace
@@ -122,10 +127,14 @@ type Tracker struct {
 	spent     []spent
 	lastSpent time.Time
 	lastSnap  time.Time
-	lastGood  time.Time
-	lastSpeed time.Time // the last reading that went into the speed chart
-	lastMac   time.Time
-	swapSince time.Time
+	began     time.Time // the first reading
+
+	seenEvents int
+	logged     []logged // requests in the log that aren't in Done yet
+	lastGood   time.Time
+	lastSpeed  time.Time // the last reading that went into the speed chart
+	lastMac    time.Time
+	swapSince  time.Time
 
 	// Energy and tokens since the last entry in power. mixed says that some of
 	// that time wasn't plain writing, so the two don't belong together.
@@ -150,12 +159,15 @@ func (t *Tracker) Clone() *Tracker {
 	c.live = map[string]*Request{}
 	c.Live, c.Done = slices.Clone(t.Live), slices.Clone(t.Done)
 	c.points, c.power = slices.Clone(t.points), slices.Clone(t.power)
+	c.logged = nil
 	c.tallies, c.spent, c.fresh = maps.Clone(t.tallies), slices.Clone(t.spent), map[*Request]int{}
 	return &c
 }
 
 // Snapshot takes in a new picture of oMLX.
 func (t *Tracker) Snapshot(s omlx.Snapshot, now time.Time) {
+	t.takeEvents(s, now)
+	defer t.settle(now)
 	t.Snap = s
 	if s.Activity == nil || s.Access != omlx.Full {
 		// A server deep in work can miss one answer, so wait a little before
@@ -474,46 +486,54 @@ const (
 type Note struct {
 	Level Level
 	Text  string
+	Area  string // what it's about: memory, speed, ...
+	Try   string // what may help, empty when there is nothing to do
 }
 
 // Notes says what stands out, the most serious first. Each one rests on a
 // reading, and says what was read rather than guessing at a cause.
 func (t *Tracker) Notes(now time.Time) []Note {
 	var out []Note
-	add := func(l Level, f string, a ...any) { out = append(out, Note{l, fmt.Sprintf(f, a...)}) }
+	add := func(l Level, area, try, f string, a ...any) {
+		out = append(out, Note{Level: l, Text: fmt.Sprintf(f, a...), Area: area, Try: try})
+	}
 	busy := len(t.Live) > 0
 	if a := t.Snap.Activity; a != nil {
 		switch a.Pressure.Level {
 		case "hard":
-			add(Bad, "oMLX is over its hard memory limit and may stop requests or unload models.")
+			add(Bad, "memory", "Unload a model you don't need, or use shorter prompts.", "oMLX is over its hard memory limit and may stop requests or unload models.")
 		case "soft":
-			add(Warn, "oMLX is over its soft memory limit, so new requests may have to wait.")
+			add(Warn, "memory", "Run fewer requests at once, or unload a model you don't need.", "oMLX is over its soft memory limit, so new requests may have to wait.")
 		}
 	}
 	if p := t.Mac.MemPressure; p != nil && *p >= 4 {
-		add(Bad, "macOS reports critical memory pressure.")
+		add(Bad, "memory", "Close apps that use a lot of memory.", "macOS reports critical memory pressure.")
 	}
 	if !t.swapSince.IsZero() && now.Sub(t.swapSince) >= 2*time.Second && busy && t.Mac.SwapInRate != nil {
-		add(Warn, "The Mac is reading %.0f MB/s back from swap while the model works.", *t.Mac.SwapInRate/1e6)
+		add(Warn, "memory", "Close other apps, or use a smaller model.", "The Mac is reading %.0f MB/s back from swap while the model works.", *t.Mac.SwapInRate/1e6)
 	}
 	if l := t.Mac.Thermal; l != nil && *l > 0 {
 		level := Warn
 		if *l > 1 {
 			level = Bad
 		}
-		add(level, "The Mac is hot: macOS reports %s thermal pressure and may slow the chip.", mac.ThermalName(*l))
+		add(level, "heat", "Give the Mac some air, or a pause.", "The Mac is hot: macOS reports %s thermal pressure and may slow the chip.", mac.ThermalName(*l))
 	}
 	for _, r := range t.Live {
 		if r.Phase == Writing && r.Stalled >= 5 {
-			add(Warn, "Request %s hasn't produced a token for %.0f seconds.", Short(r.ID), r.Stalled)
+			add(Warn, "speed", "If it stays like this, stop the request in the program that sent it.", "Request %s hasn't produced a token for %.0f seconds.", Short(r.ID), r.Stalled)
 			break
 		}
 	}
 	if p := t.Mac.MemPressure; p != nil && *p == 2 {
-		add(Warn, "macOS reports raised memory pressure.")
+		add(Warn, "memory", "Close apps that use a lot of memory.", "macOS reports raised memory pressure.")
 	}
 	if what, share, ok := t.Bottleneck(now); ok && busy {
-		add(Info, "%s took %.0f%% of the requests' time in the last minute.", what, 100*share)
+		try := "Prompts that start alike are read from the cache. Shorter ones are read faster."
+		if what != readingPrompts {
+			try = "Send fewer requests at once, if you can."
+		}
+		add(Info, "speed", try, "%s took %.0f%% of the requests' time in the last minute.", what, 100*share)
 	}
 	waiting := 0
 	longest := 0.0
@@ -528,7 +548,7 @@ func (t *Tracker) Notes(now time.Time) []Note {
 		if waiting == 1 {
 			s = " is"
 		}
-		add(Info, "%d request%s waiting, the longest for %.0f seconds.", waiting, s, longest)
+		add(Info, "queue", "", "%d request%s waiting, the longest for %.0f seconds.", waiting, s, longest)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Level > out[j].Level })
 	return out
