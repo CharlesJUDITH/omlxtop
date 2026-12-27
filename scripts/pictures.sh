@@ -1,6 +1,8 @@
 #!/bin/sh
 # Makes the pictures in docs/ from sample data. Needs Python with Pillow and the
-# DejaVu fonts.
+# DejaVu fonts. Without them, uv can bring both along for one run:
+#
+#   uv run --no-project --with pillow --with matplotlib scripts/pictures.sh
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p docs

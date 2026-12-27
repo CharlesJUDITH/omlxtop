@@ -7,12 +7,18 @@ Needs Pillow and a monospace font. Blocks and braille are drawn as shapes, the
 way modern terminals do it, so the picture doesn't depend on the font for them.
 """
 import json
+import os
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
 BACK = {"dark": "#121110", "light": "#FBF9F5"}
 FONTS = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono%s.ttf"
+if not os.path.exists(FONTS % ""):
+    # matplotlib brings the same fonts along.
+    import matplotlib
+
+    FONTS = os.path.join(matplotlib.get_data_path(), "fonts", "ttf", "DejaVuSansMono%s.ttf")
 
 
 def main():
