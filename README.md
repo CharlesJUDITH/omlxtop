@@ -71,6 +71,12 @@ omlxtop --url http://127.0.0.1:8001 --no-mac
 
 The tunnel keeps the key from crossing the network in the clear. `--no-mac` leaves out the readings of the Mac, because they would be those of the wrong computer. If oMLX has HTTPS set up, `--url https://...` works without a tunnel. Plain `http://` to another computer works too, but anyone on the way can read the key, and omlxtop warns about it.
 
+### Look into a request
+
+Press `enter` on the live or the history page, then `j` and `k` for the others. You see where the time went, how much of the prompt came from the cache, the energy, and the speed over the whole answer.
+
+![One request opened over the history page: a bar split into waiting, reading and writing time, then prompt size, tokens written, speeds, energy for each token, and a chart of the writing speed from start to end](docs/request.png)
+
 ### Keep the history
 
 ```bash
@@ -82,6 +88,8 @@ This adds each finished request to a CSV file. Next time, the history page shows
 ### Compare models
 
 Page `4` puts the models side by side: writing and reading speed, waiting time, and energy for each token. Speeds and waiting times are the middle value of each model's last 1,000 requests. It needs finished requests, so it says more the longer you use `--history`.
+
+![The compare page: one line for each model with its requests, writing and reading speed, waiting time, energy for each token and tokens written](docs/compare.png)
 
 ### Get told
 

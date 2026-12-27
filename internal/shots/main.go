@@ -30,6 +30,7 @@ func main() {
 	warm := flag.Duration("warm", 150*time.Second, "sample time before the first frame")
 	seed := flag.Uint64("seed", 3, "which sample")
 	help := flag.Bool("help-page", false, "with the help window open")
+	open := flag.Bool("open", false, "with the first request of the page open")
 	flag.Parse()
 
 	// Time is pretend too, so that a minute of history takes no minute to make.
@@ -65,6 +66,9 @@ func main() {
 		s.Now = clock
 		s.Step(dt)
 		if i >= total-*frames {
+			if *open && !s.Detail {
+				s.Open()
+			}
 			if err := enc.Encode(s.Draw().Cells()); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)

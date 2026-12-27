@@ -95,8 +95,8 @@ func (s *Screen) move(by int) {
 	s.sel = list[i].Key()
 }
 
-// open shows the selected request, or the first when none is.
-func (s *Screen) open() {
+// Open shows the selected request, or the first when none is.
+func (s *Screen) Open() {
 	s.move(0)
 	_, s.Detail = s.find()
 }

@@ -158,7 +158,7 @@ func (a *App) key(k string) (tea.Model, tea.Cmd) {
 		if s.View == Servers {
 			goTo(Live)
 		} else {
-			s.open()
+			s.Open()
 		}
 	case "n":
 		s.show(s.At + 1)
