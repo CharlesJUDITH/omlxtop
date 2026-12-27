@@ -41,10 +41,45 @@ func TestHistoryFile(t *testing.T) {
 		l.Add(Request{ID: fmt.Sprint(i), End: at(float64(i))})
 	}
 	l.Close()
-	if l, old, err = OpenLog(path); err != nil || len(old) != keepDone || old[0].ID != fmt.Sprint(keepDone+4) {
-		t.Fatalf("%d read back, newest %q, %v", len(old), old[0].ID, err)
+	if l, old, err = OpenLog(path); err != nil || len(old) != keepDone+6 {
+		t.Fatalf("%d read back, %v", len(old), err)
 	}
 	l.Close()
+	k = New()
+	k.Restore(old)
+	if len(k.Done) != keepDone || k.Done[0].ID != fmt.Sprint(keepDone+4) {
+		t.Errorf("%d kept, newest %q", len(k.Done), k.Done[0].ID)
+	}
+}
+
+func TestAnOlderHistoryFileIsBroughtUpToDate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "history.csv")
+	first := strings.Join(logColumns[:firstColumns], ",") + "\n2026-01-01T00:00:01Z,m,r,500,2.50,0.50,75,3.00,25.00\n"
+	if err := os.WriteFile(path, []byte(first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // the second time it's a file of today
+		l, old, err := OpenLog(path)
+		if err != nil || len(old) == 0 || old[0].Tokens != 75 || old[0].Waited != 2.5 {
+			t.Fatalf("read back %+v, %v", old, err)
+		}
+		l.Add(Request{ID: "new", Model: "m", End: at(5), Joules: 12.5, EnergyTokens: 9, ReadDone: 7, Cached: 3, Server: "studio"})
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, old, err := OpenLog(path)
+	if err != nil || len(old) != 3 {
+		t.Fatalf("%d read back, %v", len(old), err)
+	}
+	l.Close()
+	if r := old[2]; r.Joules != 12.5 || r.EnergyTokens != 9 || r.ReadDone != 7 || r.Cached != 3 || r.Server != "studio" {
+		t.Errorf("read back %+v", r)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Errorf("%d files left behind", len(left)-1)
+	}
 }
 
 func TestHistoryLeavesOtherFilesAlone(t *testing.T) {

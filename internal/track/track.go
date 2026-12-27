@@ -4,6 +4,7 @@ package track
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -36,6 +37,7 @@ type Request struct {
 	Position int // place in the queue
 
 	ReadDone, ReadTotal int
+	Cached              int // prompt tokens that came from oMLX's cache
 	ReadTPS             float64
 	ReadETA             *float64
 
@@ -47,6 +49,16 @@ type Request struct {
 	Waited, Read, Wrote float64 // seconds in each phase, as oMLX counts them
 
 	Speeds []float64 // recent writing speeds, for the small chart
+	Trace  []float64 // writing speeds over the whole answer, evenly spaced
+
+	// Energy of the whole Mac while EnergyTokens of the tokens were written.
+	Joules       float64
+	EnergyTokens int
+
+	Server string // where it ran, in a history file
+
+	sum          float64 // readings on their way into Trace
+	held, merged int
 
 	writing bool // seen writing before
 	seenAt  time.Time
@@ -71,7 +83,7 @@ type Point struct {
 const (
 	step        = time.Second
 	keep        = 30 * 60 // points
-	keepDone    = 200
+	keepDone    = 2000
 	keepSpeeds  = 60
 	powerWindow = 15 * time.Second
 	// Readings come about once a second, but never exactly. Up to this long
@@ -106,6 +118,9 @@ type Tracker struct {
 	first  int // seconds dropped from the front of points so far
 
 	live      map[string]*Request
+	tallies   map[string]Tally // by model
+	spent     []spent
+	lastSpent time.Time
 	lastSnap  time.Time
 	lastGood  time.Time
 	lastSpeed time.Time // the last reading that went into the speed chart
@@ -117,12 +132,15 @@ type Tracker struct {
 	power     []energy
 	joules    float64
 	newTokens int
+	fresh     map[*Request]int // newTokens by request
 	mixed     bool
 	sawSystem bool
 }
 
 // New makes an empty tracker.
-func New() *Tracker { return &Tracker{live: map[string]*Request{}} }
+func New() *Tracker {
+	return &Tracker{live: map[string]*Request{}, tallies: map[string]Tally{}, fresh: map[*Request]int{}}
+}
 
 // Clone gives a copy to look at. It stays as it is while t takes in more, and
 // isn't meant to take in readings itself.
@@ -132,6 +150,7 @@ func (t *Tracker) Clone() *Tracker {
 	c.live = map[string]*Request{}
 	c.Live, c.Done = slices.Clone(t.Live), slices.Clone(t.Done)
 	c.points, c.power = slices.Clone(t.points), slices.Clone(t.power)
+	c.tallies, c.spent, c.fresh = maps.Clone(t.tallies), slices.Clone(t.spent), map[*Request]int{}
 	return &c
 }
 
@@ -180,6 +199,7 @@ func (t *Tracker) Snapshot(s omlx.Snapshot, now time.Time) {
 		for _, p := range m.Prefilling {
 			r := get(m, p.ID, Reading)
 			r.ReadDone, r.ReadTotal, r.ReadTPS, r.ReadETA, r.Read = p.Processed, p.Total, p.Speed, p.ETA, p.Elapsed
+			r.Cached = p.Cached
 			t.ReadTPS += p.Speed
 			t.mixed = true
 		}
@@ -198,6 +218,7 @@ func (t *Tracker) Snapshot(s omlx.Snapshot, now time.Time) {
 				r.writing, t.mixed = true, true
 			} else if g.Tokens > r.Tokens {
 				t.newTokens += g.Tokens - r.Tokens
+				t.fresh[r] += g.Tokens - r.Tokens
 			}
 			r.Tokens, r.WriteTPS = g.Tokens, g.Rate()
 			r.Stalled = 0
@@ -211,6 +232,7 @@ func (t *Tracker) Snapshot(s omlx.Snapshot, now time.Time) {
 				young = true
 				continue
 			}
+			r.trace(g.TPS)
 			r.Speeds = append(r.Speeds, g.TPS)
 			if len(r.Speeds) > keepSpeeds {
 				r.Speeds = r.Speeds[len(r.Speeds)-keepSpeeds:]
@@ -235,6 +257,7 @@ func (t *Tracker) Snapshot(s omlx.Snapshot, now time.Time) {
 		t.mixed = true // its last tokens were never seen
 		r.End = now
 		t.Done = append([]Request{*r}, t.Done...)
+		t.tally(*r)
 		if t.OnDone != nil {
 			t.OnDone(*r)
 		}
@@ -261,6 +284,8 @@ func (t *Tracker) Snapshot(s omlx.Snapshot, now time.Time) {
 		}
 		return a.ID < b.ID
 	})
+
+	t.spend(now)
 
 	if writers == 0 {
 		t.mixed = true
@@ -321,9 +346,17 @@ func (t *Tracker) Sample(s mac.Sample, now time.Time) {
 			t.power = nil
 		}
 		t.power = append(t.power, energy{now, t.joules, t.newTokens, t.sawSystem})
+		if t.sawSystem {
+			// Requests that wrote side by side share the energy by their tokens.
+			for r, n := range t.fresh {
+				r.Joules += t.joules * float64(n) / float64(t.newTokens)
+				r.EnergyTokens += n
+			}
+		}
 	}
 	if t.mixed || t.newTokens > 0 {
 		t.joules, t.newTokens, t.mixed = 0, 0, false
+		clear(t.fresh)
 	}
 	t.lastMac = now
 	for len(t.power) > 0 && now.Sub(t.power[0].at) > powerWindow {
@@ -478,6 +511,9 @@ func (t *Tracker) Notes(now time.Time) []Note {
 	}
 	if p := t.Mac.MemPressure; p != nil && *p == 2 {
 		add(Warn, "macOS reports raised memory pressure.")
+	}
+	if what, share, ok := t.Bottleneck(now); ok && busy {
+		add(Info, "%s took %.0f%% of the requests' time in the last minute.", what, 100*share)
 	}
 	waiting := 0
 	longest := 0.0
