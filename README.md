@@ -1,0 +1,136 @@
+# omlxtop
+
+See live what [oMLX](https://github.com/jundot/omlx) is doing on your Mac: which model is loaded, what it's reading and writing, how fast, and what that costs in memory, power and heat.
+
+![Prompt tokens run into the model from the left as blue dots, and written tokens come out on the right as orange ones. Below are the requests, memory, a speed chart and the Mac's sensors.](docs/live.gif)
+
+*All pictures here show made-up sample data. Run `omlxtop demo` to get the same on any computer.*
+
+Prompt tokens run in from the left, and written tokens come out on the right. The number of dots follows the speeds that oMLX reports.
+
+## Install
+
+You need a Mac with Apple silicon and oMLX. With [Go](https://go.dev/dl/) 1.26 or newer:
+
+```bash
+go install github.com/CharlesJUDITH/omlxtop@latest
+```
+
+Or build it from a copy of this folder:
+
+```bash
+go build -o omlxtop .
+./omlxtop
+```
+
+omlxtop needs no admin rights and nothing else installed.
+
+A copy of the program that you downloaded instead of building isn't signed by Apple, so macOS blocks it until you run this once:
+
+```bash
+xattr -d com.apple.quarantine omlxtop
+```
+
+## Use
+
+```bash
+omlxtop            # the live view
+omlxtop demo       # the same on sample data, on any computer
+omlxtop doctor     # what can be read here, and why something is missing
+omlxtop --once     # print one picture
+omlxtop --json     # one line of JSON for each reading
+```
+
+| Key | |
+| --- | --- |
+| `1` `2` `3` | live, models, history |
+| `[` `]` | shorter or longer charts, from 1 to 30 minutes |
+| `t` | next color theme: ember, reef, signal, paper |
+| `p` | pause |
+| `j` `k` | scroll a list |
+| `?` | help |
+| `q` | quit |
+
+`omlxtop --help` lists the options.
+
+### The key
+
+The live view needs oMLX's **main** API key. omlxtop looks for it in `OMLXTOP_API_KEY`, then `OMLX_API_KEY`, then oMLX's own settings file, so on the Mac that runs oMLX there is usually nothing to set up. If you turned off all authentication in oMLX, no key is needed. A sub key only gives you the totals.
+
+For oMLX on another computer:
+
+```bash
+export OMLXTOP_API_KEY=...
+omlxtop --url http://my-mac:8000
+```
+
+The readings of the Mac itself are then left out, because they would be those of the wrong computer.
+
+## What it shows, and where it comes from
+
+| Shown | Source |
+| --- | --- |
+| Loaded models, requests, progress, speeds, queue, memory limit | oMLX's `/admin/api/activity`, twice a second |
+| Totals, average speeds, prompt caches | oMLX's `/admin/api/stats`, every 2 seconds |
+| All models with their context size | oMLX's `/v1/models/status`, every 15 seconds |
+| GPU load and clock, GPU and CPU power | macOS's IOReport counters |
+| Power of the whole Mac, temperatures, fans | the Mac's system management controller |
+| CPU load, memory, swap, memory pressure | Mach and sysctl |
+| Heat | macOS's thermal pressure level |
+
+Some numbers are worked out by omlxtop:
+
+- **Energy for each token** is the power of the whole Mac over the last 15 seconds, divided by the tokens written in that time. Moments in which oMLX also read a prompt, or an answer began or ended, are left out. It includes everything else the Mac was doing.
+- **oMLX's working memory** is what oMLX uses beyond the size of its loaded models, such as the prompt cache in RAM.
+- **History** shows each request as it was last seen. The last few tokens can be missing, because oMLX is asked only twice a second. Very short requests can be missed.
+
+A reading that isn't available is left out. omlxtop never shows zero in its place.
+
+![The history page: a list of finished requests with prompt size, waiting time, reading time, tokens written and speed](docs/history.png)
+
+## Private and read-only
+
+- omlxtop only sends GET requests to oMLX. It never loads, unloads or changes anything, and it has no telemetry.
+- It never sees prompts or answers, only counts.
+- The key from oMLX's settings file is only sent to this computer, on the port in that file, and only after the server there has answered like oMLX. Redirects and proxies are never used.
+- The key is never shown, logged or written to a file. That includes `doctor` and `--json`.
+- The sensors run in a process of their own. If a new macOS breaks them, the rest of the screen goes on.
+
+## Limits
+
+- Built against the source of oMLX 0.8.10.dev1 (December 27, 2026). An older oMLX without `/admin/api/activity` works too, as long as `/admin/api/stats` lists the active models.
+- Apple doesn't document IOReport or the controller's sensor names, so readings can disappear with a new macOS. From macOS 27 the CPU power counter can stand still, and CPU power is then left out.
+- Temperatures are the average of the sensors that open source tools agree belong to the GPU and the CPU.
+- The Mac's readings need Apple silicon. On another computer omlxtop can still watch an oMLX server over the network.
+
+If something looks wrong, run `omlxtop doctor` and put its output in an issue. It holds no key and no model names.
+
+## Others to look at
+
+- [omlx-top](https://github.com/tsureshkumar/omlx-top) (Go) is the closest to this one. It also reads oMLX's log and ranks bottlenecks.
+- [omlx-top](https://github.com/athoune/omlx-top) (Rust) and [omlx-top](https://github.com/1010628593/omlx-top) (Python, for speed analysis of single requests).
+- [mlxtop](https://github.com/maximpri/mlxtop) (Rust) covers many engines besides oMLX.
+- [mactop](https://github.com/metaspartan/mactop) and [macmon](https://github.com/vladkens/macmon) show the Mac without the model.
+
+## Work on it
+
+```bash
+go test ./...               # everything that runs on any computer
+scripts/test-sensors.sh     # the Mac sensor calls on Linux, against a stand-in
+scripts/build.sh 0.1.0      # the Mac download in dist/
+scripts/pictures.sh         # the pictures in docs/
+```
+
+`internal/omlx` reads the server, `internal/mac` the sensors, `internal/track` keeps history and works out warnings, `internal/ui` draws, and `internal/demo` is the pretend server.
+
+It builds without Xcode, on any system, because [purego](https://github.com/ebitengine/purego) calls macOS's libraries without C code.
+
+## Thanks
+
+How to call IOReport and the system management controller was learned from [macmon](https://github.com/vladkens/macmon) by vladkens and [mactop](https://github.com/metaspartan/mactop) by Carsen Klock, both under the MIT license. No code was copied. The screen runs on [Bubble Tea](https://github.com/charmbracelet/bubbletea).
+
+omlxtop is an independent project and isn't connected with oMLX.
+
+## License
+
+[MIT](LICENSE). The licenses of the packages inside are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
