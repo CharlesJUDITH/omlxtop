@@ -279,6 +279,13 @@ func run(args []string, out io.Writer) (failed error) {
 		}
 		servers = append(servers, sv)
 	}
+	// The last requests may still wait for their line in oMLX's log. This runs
+	// when nothing adds to the trackers anymore, and before the history closes.
+	defer func() {
+		for _, sv := range servers {
+			sv.T.Flush(time.Now())
+		}
+	}()
 	after := func(i int) {
 		if bell != nil {
 			bell.Check(label(i), servers[i].T, time.Now())
@@ -341,8 +348,7 @@ func once(ctx context.Context, srcs []*source, s *ui.Screen, o options, out io.W
 			f.mu.Unlock()
 		}
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	f.mu.Lock() // for good: nothing may be added to the history once it's closed
 	if w, h, err := term.GetSize(os.Stdout.Fd()); err == nil {
 		s.W, s.H = w, max(12, h-1)
 	}

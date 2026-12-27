@@ -106,3 +106,40 @@ func TestProblems(t *testing.T) {
 		t.Error("a missing server is no problem")
 	}
 }
+
+// These are the numbers of a real run: short requests one after another, of
+// which the live page missed the last tokens.
+func TestQuickRequestsKeepTheirOwnNumbers(t *testing.T) {
+	k, now := New(), time.Now()
+	var told []Request
+	k.OnDone = func(r Request) { told = append(told, r) }
+	sec := func(s float64) time.Time { return now.Add(time.Duration(s * float64(time.Second))) }
+	live := func(id string, prompt, tokens int) omlx.Model {
+		return omlx.Model{ID: "m", Generating: []omlx.Write{{ID: id, PromptTokens: prompt, Tokens: tokens, TPS: 100}}}
+	}
+	k.Snapshot(full(sec(0), nil, 0, live("second", 14, 0)), sec(0))
+	k.Snapshot(full(sec(0.5), nil, 0, live("third", 3398, 59)), sec(0.5))
+	k.Snapshot(full(sec(1), nil, 0, live("fourth", 3399, 59)), sec(1))
+	if len(told) != 0 {
+		t.Errorf("told before the log had the final numbers: %+v", told)
+	}
+	es := []omlx.Event{
+		{At: sec(0.1), Code: omlx.EvDone, Model: "m", Prompt: 17, Tokens: 23, TPS: 100}, // too short to be seen
+		{At: sec(0.4), Code: omlx.EvDone, Model: "m", Prompt: 14, Tokens: 40, TPS: 100},
+		{At: sec(0.9), Code: omlx.EvDone, Model: "m", Prompt: 3398, Tokens: 60, TPS: 100},
+		{At: sec(1.4), Code: omlx.EvDone, Model: "m", Prompt: 3399, Tokens: 59, TPS: 100},
+	}
+	k.Snapshot(full(sec(1.5), es, 4), sec(1.5))
+	k.Flush(sec(1.6))
+	k.Flush(sec(1.7))
+	got := map[int]int{}
+	for _, r := range told {
+		got[r.Prompt] = r.Tokens
+	}
+	if len(told) != 4 || got[17] != 23 || got[14] != 40 || got[3398] != 60 || got[3399] != 59 {
+		t.Errorf("told of %d, tokens by prompt: %v", len(told), got)
+	}
+	if y := k.tallies["m"]; y.Requests != 4 || y.Tokens != 182 {
+		t.Errorf("the model's sum is off: %+v", y)
+	}
+}

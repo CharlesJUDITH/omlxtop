@@ -96,6 +96,9 @@ func (t *Tracker) Restore(rs []Request) {
 	}
 	t.Done = slices.Clone(rs[max(0, len(rs)-keepDone):])
 	slices.Reverse(t.Done)
+	for i := range t.Done {
+		t.Done[i].told = true
+	}
 }
 
 // keepTrace is the most points a request's own speed chart holds. When it is

@@ -38,7 +38,7 @@ func (t *Tracker) takeEvents(s omlx.Snapshot, now time.Time) {
 }
 
 // settle joins the requests in the log with those seen on the live page. The log
-// has no request ids, so model, time and number of tokens have to agree. The
+// has no request ids, so model, time, prompt and number of tokens have to agree. The
 // live page is read twice a second and misses the last tokens, never too few.
 func (t *Tracker) settle(now time.Time) {
 	t.logged = slices.DeleteFunc(t.logged, func(l logged) bool {
@@ -50,6 +50,9 @@ func (t *Tracker) settle(now time.Time) {
 			}
 			if r.inLog || r.Model != l.Model || r.Tokens > l.Tokens || r.End.Sub(l.At).Abs() > matchWithin {
 				continue
+			}
+			if r.Prompt > 0 && l.Prompt > 0 && r.Prompt != l.Prompt {
+				continue // requests in quick succession, and this is another one's line
 			}
 			if best < 0 || r.Tokens > t.Done[best].Tokens {
 				best = i
@@ -78,13 +81,29 @@ func (t *Tracker) settle(now time.Time) {
 		}
 		t.Done = slices.Insert(t.Done, at, r)
 		t.Done = t.Done[:min(len(t.Done), keepDone)]
-		t.tally(r)
-		if t.OnDone != nil {
-			t.OnDone(r)
-		}
 		return true
 	})
+	t.tell(now)
 }
+
+// tell passes on what ended, oldest first. What was seen live lacks its last
+// tokens until its line in the log is found, so it waits for that a moment.
+func (t *Tracker) tell(now time.Time) {
+	for i := len(t.Done) - 1; i >= 0; i-- {
+		r := &t.Done[i]
+		if r.told || !r.inLog && t.Snap.LogRead && now.Sub(r.End) < matchWait {
+			continue
+		}
+		r.told = true
+		t.tally(*r)
+		if t.OnDone != nil {
+			t.OnDone(*r)
+		}
+	}
+}
+
+// Flush passes on what still waits for the log. Call it before leaving.
+func (t *Tracker) Flush(now time.Time) { t.settle(now.Add(matchWait)) }
 
 // FirstToken is how long the person waited for the first token. exact says that
 // oMLX measured it, else it's the waiting and reading time that was seen.

@@ -59,6 +59,7 @@ type Request struct {
 	TTFT    float64 // seconds to the first token, when the log says
 	FromLog bool    // too short to be seen live, so only the log knows it
 	inLog   bool    // joined with its line in the log
+	told    bool    // counted, and passed to OnDone
 
 	Server string // where it ran, in a history file
 
@@ -113,7 +114,8 @@ type Tracker struct {
 	Peak float64   // highest total writing speed seen
 	// Every is how often oMLX is asked, when that is slower than usual.
 	Every time.Duration
-	// OnDone, when set, is told of each request that ended.
+	// OnDone, when set, is told of each request that ended, once its final
+	// numbers are in. Call Flush before the end, for the last ones.
 	OnDone func(Request)
 
 	WriteTPS, ReadTPS float64 // totals right now
@@ -269,10 +271,6 @@ func (t *Tracker) Snapshot(s omlx.Snapshot, now time.Time) {
 		t.mixed = true // its last tokens were never seen
 		r.End = now
 		t.Done = append([]Request{*r}, t.Done...)
-		t.tally(*r)
-		if t.OnDone != nil {
-			t.OnDone(*r)
-		}
 	}
 	if len(t.Done) > keepDone {
 		t.Done = t.Done[:keepDone]
