@@ -10,7 +10,13 @@ Prompt tokens run in from the left, and written tokens come out on the right. Th
 
 ## Install
 
-You need a Mac with Apple silicon and oMLX. Ready-made programs are on the [releases page](https://github.com/CharlesJUDITH/omlxtop/releases): `darwin_arm64` is for the Mac. The `linux` ones have no sensors, but can watch the oMLX of a Mac from another computer with `--url`.
+You need a Mac with Apple silicon and oMLX. With [Homebrew](https://brew.sh):
+
+```bash
+brew install CharlesJUDITH/tap/omlxtop
+```
+
+Ready-made programs are also on the [releases page](https://github.com/CharlesJUDITH/omlxtop/releases): `darwin_arm64` is for the Mac. The `linux` ones have no sensors, but can watch the oMLX of a Mac from another computer with `--url`.
 
 With [Go](https://go.dev/dl/) 1.27 or newer:
 
