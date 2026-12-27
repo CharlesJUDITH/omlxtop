@@ -195,6 +195,7 @@ type ModelInfo struct {
 type Snapshot struct {
 	At       time.Time // when Activity (or Status) was last read
 	Access   Access
+	Failing  bool // Access is Down, yet /health answers: oMLX runs, but its live page fails
 	URL      string
 	Error    string // what went wrong last, never holding a key
 	Hint     string // what the person can do about it

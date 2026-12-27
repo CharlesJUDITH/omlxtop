@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -98,6 +100,7 @@ type server struct {
 	hits       map[string]int
 	sawKey     map[string]bool
 	raw        map[string]string
+	fail       map[string]int // pages that answer with this error
 }
 
 func (s *server) start(t *testing.T) string {
@@ -112,6 +115,10 @@ func (s *server) start(t *testing.T) string {
 		key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if key != "" {
 			s.sawKey[r.URL.Path] = true
+		}
+		if code, ok := s.fail[r.URL.Path]; ok {
+			w.WriteHeader(code)
+			return
 		}
 		if body, ok := s.raw[r.URL.Path]; ok {
 			fmt.Fprint(w, body)
@@ -291,6 +298,135 @@ func TestLoadingServer(t *testing.T) {
 	defer srv.Close()
 	if got := client(t, srv.URL, "").Poll(context.Background()); got.Access != Full || !got.Activity.Models[0].Loading {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestSlowPagesDoNotHoldUpTheLiveOne(t *testing.T) {
+	var live atomic.Int32
+	stuck := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"status":"healthy","engine_pool":{}}`)
+	})
+	mux.HandleFunc("/admin/api/activity", func(w http.ResponseWriter, _ *http.Request) {
+		live.Add(1)
+		fmt.Fprint(w, `{"active_models":{"models":[{"id":"a"}]}}`)
+	})
+	mux.HandleFunc("/admin/api/stats", func(w http.ResponseWriter, _ *http.Request) {
+		<-stuck
+		fmt.Fprint(w, `{"total_requests":4}`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	release := sync.OnceFunc(func() { close(stuck) })
+	defer release()
+	pictures, haveStats := 0, false
+	client(t, srv.URL, "").Run(ctx, 10*time.Millisecond, func(s Snapshot) {
+		if pictures++; pictures == 10 {
+			if s.Stats != nil {
+				t.Error("the stats came from nowhere")
+			}
+			release()
+		}
+		if s.Stats != nil && s.Stats.Requests == 4 {
+			haveStats = true
+			cancel()
+		}
+	})
+	if live.Load() < 10 || !haveStats {
+		t.Errorf("%d live readings, stats arrived: %v", live.Load(), haveStats)
+	}
+}
+
+func TestAFailingPageIsNotAStoppedServer(t *testing.T) {
+	s := &server{fail: map[string]int{"/admin/api/activity": 500}}
+	c := client(t, s.start(t), "")
+	for range 2 {
+		got := c.Poll(context.Background())
+		if got.Access != Down || !got.Failing || !strings.Contains(got.Error, "500") || strings.Contains(got.Hint, "Start oMLX") {
+			t.Fatalf("got %+v", got)
+		}
+	}
+	s.fail = nil
+	if got := c.Poll(context.Background()); got.Access != Full || got.Failing || got.Error != "" {
+		t.Fatalf("after coming back: %+v", got)
+	}
+	// Now /health fails as well, so this one is really down.
+	s.fail = map[string]int{"/admin/api/activity": 500, "/health": 500}
+	if got := c.Poll(context.Background()); got.Access != Down || got.Failing {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestActivityIsLookedForAgain(t *testing.T) {
+	s := &server{noActivity: true}
+	c := client(t, s.start(t), "")
+	now := time.Now()
+	c.Clock(func() time.Time { return now })
+	c.Poll(context.Background())
+	now = now.Add(10 * time.Second)
+	c.Poll(context.Background())
+	if n := s.hits["/admin/api/activity"]; n != 1 {
+		t.Fatalf("a missing page was asked for %d times in 10 seconds", n)
+	}
+	s.noActivity = false // oMLX was updated
+	for range 2 {
+		now = now.Add(time.Minute)
+		if got := c.Poll(context.Background()); got.Access != Full {
+			t.Fatalf("got %+v", got)
+		}
+	}
+	if n := s.hits["/admin/api/activity"]; n != 3 {
+		t.Errorf("the page was asked for %d times, want 3", n)
+	}
+}
+
+func TestSettingsProblems(t *testing.T) {
+	cases := []struct{ name, body, want, keyFrom string }{
+		{"fine", `{"auth":{"api_key":"` + secret + `"}}`, "", "oMLX's settings file"},
+		{"cut off", "{\n\"auth\":{\"api_key\":\"" + secret + "\"", "isn't valid JSON, from line 2", ""},
+		{"one odd value", `{"server":{"port":"x8000"},"auth":{"api_key":"` + secret + `"}}`, "wrong kind for server.port", "oMLX's settings file"},
+		{"a number as the key", `{"auth":{"api_key":987654321}}`, "wrong kind for auth.api_key", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			settings(t, filepath.Join(home, ".omlx"), c.body)
+			got, err := Discover("", env(home, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got.Problem == "") != (c.want == "") || !strings.Contains(got.Problem, c.want) || got.KeyFrom != c.keyFrom {
+				t.Errorf("problem %q, key from %q", got.Problem, got.KeyFrom)
+			}
+			if strings.Contains(got.Problem, secret) || strings.Contains(got.Problem, "987654321") || strings.Contains(got.Problem, home) {
+				t.Errorf("says too much: %q", got.Problem)
+			}
+		})
+	}
+	// The person hears of it when the key is what's missing.
+	home := t.TempDir()
+	settings(t, filepath.Join(home, ".omlx"), `{"auth":`)
+	target, err := Discover((&server{want: secret}).start(t), env(home, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := NewClient(target).Poll(context.Background()); !strings.Contains(got.Hint, "isn't valid JSON") || !strings.Contains(got.Hint, "OMLXTOP_API_KEY") {
+		t.Errorf("hint = %q", got.Hint)
+	}
+}
+
+func TestKeyInClear(t *testing.T) {
+	for url, want := range map[string]bool{"http://203.0.113.5:8000": true, "https://203.0.113.5": false, "http://127.0.0.1:8000": false, "http://localhost:1": false} {
+		target, err := Discover(url, env(t.TempDir(), map[string]string{"OMLXTOP_API_KEY": "k"}))
+		if err != nil || target.KeyInClear() != want {
+			t.Errorf("%s: %v, %v", url, target.KeyInClear(), err)
+		}
+	}
+	if target, _ := Discover("http://203.0.113.5:8000", env(t.TempDir(), nil)); target.KeyInClear() {
+		t.Error("there is no key to send")
 	}
 }
 

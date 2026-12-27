@@ -1,6 +1,7 @@
 package omlx
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -23,7 +25,15 @@ type Target struct {
 	KeyFrom string
 	Local   bool
 	Base    string // oMLX's own folder
+	// Problem says what is wrong with oMLX's settings file, else it's empty. It
+	// never holds anything from the file.
+	Problem string
 	rootCA  *x509.CertPool
+}
+
+// KeyInClear says whether the key goes to another computer without encryption.
+func (t Target) KeyInClear() bool {
+	return t.HasKey() && !t.Local && strings.HasPrefix(t.URL, "http://")
 }
 
 // HasKey says whether there is a key to send.
@@ -85,10 +95,17 @@ func Discover(flagURL string, env Env) (Target, error) {
 	var s settingsFile
 	path := filepath.Join(t.Base, "settings.json")
 	raw, err := os.ReadFile(path)
-	if err == nil {
-		if jerr := json.Unmarshal(raw, &s); jerr != nil {
-			s = settingsFile{}
+	switch {
+	case err == nil:
+		t.Problem = parseSettings(raw, &s)
+	case !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
+		t.Problem = "can't be opened."
+	}
+	if t.Problem != "" {
+		if rest, ok := strings.CutPrefix(path, env.Home+string(filepath.Separator)); ok && env.Home != "" {
+			path = filepath.Join("~", rest)
 		}
+		t.Problem = "oMLX's settings file " + path + " " + t.Problem
 	}
 	// A server can be started with a port from the environment or a flag.
 	port := s.Server.Port
@@ -137,6 +154,24 @@ func Discover(flagURL string, env Env) (Target, error) {
 		t.key, t.KeyFrom = s.Auth.APIKey, "oMLX's settings file"
 	}
 	return t, nil
+}
+
+// parseSettings fills s and says what is wrong with the file. Go's own error can
+// quote a value, which could be the key, so it isn't passed on.
+func parseSettings(raw []byte, s *settingsFile) string {
+	err := json.Unmarshal(raw, s)
+	var kind *json.UnmarshalTypeError
+	var syntax *json.SyntaxError
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &kind) && kind.Field != "":
+		return "has a value of the wrong kind for " + kind.Field + "." // the others are filled in
+	case errors.As(err, &syntax):
+		line := 1 + bytes.Count(raw[:min(int(syntax.Offset), len(raw))], []byte("\n"))
+		return fmt.Sprintf("isn't valid JSON, from line %d.", line)
+	}
+	return "isn't what omlxtop expects."
 }
 
 func cleanURL(raw string) (string, error) {

@@ -33,7 +33,7 @@ type Client struct {
 	snap       Snapshot
 	next       map[string]time.Time
 	loadedSet  string
-	noActivity bool      // this oMLX has no /admin/api/activity
+	noActivity time.Time // this oMLX had no /admin/api/activity, so use the stats until then
 	keyPause   time.Time // after a refused key, wait before sending it again
 }
 
@@ -116,30 +116,42 @@ func (c *Client) due(what string, every time.Duration) bool {
 // Poll reads whatever is due and returns the newest picture. Activity is read on
 // every call. The heavier pages have a slower rhythm of their own.
 func (c *Client) Poll(ctx context.Context) Snapshot {
+	if c.pollLive(ctx) {
+		if w, any := c.wanted(); any {
+			c.apply(c.fetch(ctx, w))
+		}
+	}
+	return c.copy()
+}
+
+// pollLive reads what the live view can't do without, and says whether the
+// server lets us see everything.
+func (c *Client) pollLive(ctx context.Context) bool {
+	c.snap.Failing = false
+	checked := false // /health answered just now
 	if c.snap.Access == Down || c.due("health", 5*time.Second) {
 		if err := c.pollHealth(ctx); err != nil {
 			c.down(err)
-			return c.copy()
+			return false
 		}
+		checked = true
 	}
-	keyOK := !c.now().Before(c.keyPause)
-	if keyOK {
+	if !c.now().Before(c.keyPause) {
 		err := c.pollActivity(ctx)
 		switch {
 		case err == nil:
 			c.snap.Access, c.snap.Error, c.snap.Hint = Full, "", ""
-			c.pollRest(ctx)
-			return c.copy()
+			return true
 		case errors.Is(err, errKey), errors.Is(err, errNoKey):
 			c.keyPause = c.now().Add(time.Minute)
 			c.limited(err)
 		default:
-			c.down(err)
-			return c.copy()
+			c.failed(ctx, err, checked)
+			return false
 		}
 	}
-	c.pollBasic(ctx)
-	return c.copy()
+	c.pollBasic(ctx, checked)
+	return false
 }
 
 func (c *Client) pollHealth(ctx context.Context) error {
@@ -165,7 +177,7 @@ func (c *Client) pollHealth(ctx context.Context) error {
 
 func (c *Client) pollActivity(ctx context.Context) error {
 	start := c.now()
-	if !c.noActivity {
+	if !start.Before(c.noActivity) {
 		var a struct {
 			ActiveModels *Activity `json:"active_models"`
 		}
@@ -175,7 +187,8 @@ func (c *Client) pollActivity(ctx context.Context) error {
 			return nil
 		}
 		if err == nil || errors.Is(err, errNotFound) {
-			c.noActivity = true
+			// oMLX may be updated while we watch, so look again now and then.
+			c.noActivity = start.Add(time.Minute)
 		} else {
 			return err
 		}
@@ -209,56 +222,103 @@ func (c *Client) setActivity(a *Activity, start time.Time) {
 	}
 }
 
-// pollRest reads the slower pages. A failure keeps the last good answer.
-func (c *Client) pollRest(ctx context.Context) {
-	if c.due("stats", 2*time.Second) {
-		var s Stats
-		if c.get(ctx, "/admin/api/stats", true, &s) == nil {
-			c.snap.Stats = &s
+// wants names the slower pages that are due.
+type wants struct {
+	stats, status, models, allTime, perModel bool
+	loaded                                   []string // the models to ask about for perModel
+}
+
+// slowPages holds what came back. A page that failed is nil, and the last good
+// answer stays.
+type slowPages struct {
+	stats, allTime *Stats
+	status         *Status
+	models         []ModelInfo
+	perModel       map[string]Stats
+}
+
+func (c *Client) wanted() (w wants, any bool) {
+	w.stats = c.due("stats", 2*time.Second)
+	w.status = c.due("status", time.Minute)
+	w.models = c.due("models", 15*time.Second)
+	w.allTime = c.due("alltime", 30*time.Second)
+	w.perModel = c.due("permodel", 15*time.Second)
+	if w.perModel {
+		for _, m := range c.snap.Activity.Models[:min(8, len(c.snap.Activity.Models))] {
+			w.loaded = append(w.loaded, m.ID)
 		}
 	}
-	if c.due("status", time.Minute) {
+	return w, w.stats || w.status || w.models || w.allTime || w.perModel
+}
+
+// fetch reads the slower pages. Run calls it on the side, so it must leave
+// everything in c alone that changes.
+func (c *Client) fetch(ctx context.Context, w wants) (p slowPages) {
+	stats := func(query string) *Stats {
+		var s Stats
+		if c.get(ctx, "/admin/api/stats"+query, true, &s) != nil {
+			return nil
+		}
+		return &s
+	}
+	if w.stats {
+		p.stats = stats("")
+	}
+	if w.status {
 		var s Status
 		if c.get(ctx, "/api/status", true, &s) == nil {
-			c.snap.Status = &s
+			p.status = &s
 		}
 	}
-	if c.due("models", 15*time.Second) {
-		c.pollModels(ctx)
+	if w.models {
+		p.models = c.fetchModels(ctx)
 	}
-	if c.due("alltime", 30*time.Second) {
-		var s Stats
-		if c.get(ctx, "/admin/api/stats?scope=alltime", true, &s) == nil {
-			c.snap.AllTime = &s
-		}
+	if w.allTime {
+		p.allTime = stats("?scope=alltime")
 	}
-	if c.due("permodel", 15*time.Second) {
+	if w.perModel {
 		// oMLX filters by loaded model, so the average speeds come one by one.
-		per := map[string]Stats{}
-		for i, m := range c.snap.Activity.Models {
-			if i == 8 {
-				break
-			}
-			var s Stats
-			if c.get(ctx, "/admin/api/stats?model="+url.QueryEscape(m.ID), true, &s) == nil {
-				per[m.ID] = s
+		p.perModel = map[string]Stats{}
+		for _, id := range w.loaded {
+			if s := stats("?model=" + url.QueryEscape(id)); s != nil {
+				p.perModel[id] = *s
 			}
 		}
-		c.snap.PerModel = per
+	}
+	return p
+}
+
+func (c *Client) apply(p slowPages) {
+	if p.stats != nil {
+		c.snap.Stats = p.stats
+	}
+	if p.status != nil {
+		c.snap.Status = p.status
+	}
+	if p.models != nil {
+		c.snap.Models = p.models
+	}
+	if p.allTime != nil {
+		c.snap.AllTime = p.allTime
+	}
+	if p.perModel != nil {
+		c.snap.PerModel = p.perModel
 	}
 }
 
-func (c *Client) pollModels(ctx context.Context) {
+// fetchModels lists all models, or gives nil when that fails.
+func (c *Client) fetchModels(ctx context.Context) []ModelInfo {
 	var l struct {
 		Models []ModelInfo `json:"models"`
 	}
-	if c.get(ctx, "/v1/models/status", true, &l) == nil {
-		c.snap.Models = l.Models
+	if c.get(ctx, "/v1/models/status", true, &l) != nil {
+		return nil
 	}
+	return append([]ModelInfo{}, l.Models...)
 }
 
 // pollBasic is for a server that keeps its admin pages closed to us.
-func (c *Client) pollBasic(ctx context.Context) {
+func (c *Client) pollBasic(ctx context.Context, checked bool) {
 	c.snap.Activity, c.snap.Stats, c.snap.AllTime = nil, nil, nil
 	if !c.due("basic", 2*time.Second) {
 		return
@@ -269,20 +329,39 @@ func (c *Client) pollBasic(ctx context.Context) {
 	case err == nil:
 		c.snap.Access, c.snap.Status, c.snap.At = Basic, &s, c.now()
 		if c.due("models", 15*time.Second) {
-			c.pollModels(ctx)
+			c.apply(slowPages{models: c.fetchModels(ctx)})
 		}
 	case errors.Is(err, errKey), errors.Is(err, errNoKey):
 		c.snap.Access, c.snap.Status, c.snap.At = Health, nil, c.now()
 		// The key is known to be wrong here too, so leave it for a while.
 		c.next["basic"] = c.keyPause
 	default:
-		c.down(err)
+		c.failed(ctx, err, checked)
 	}
+}
+
+// failed is for a page we need that didn't come. If /health still answers, oMLX
+// runs, and telling the person to start it would be wrong.
+func (c *Client) failed(ctx context.Context, err error, checked bool) {
+	if !checked {
+		if herr := c.pollHealth(ctx); herr != nil {
+			c.down(herr)
+			return
+		}
+	}
+	c.down(err)
+	c.snap.Failing = true
+	if errors.Is(err, errNotOMLX) {
+		c.snap.Error = "oMLX's answer can't be read"
+	}
+	c.snap.Hint = "omlxtop keeps trying. If this stays, oMLX's log may say why."
 }
 
 func (c *Client) limited(err error) {
 	c.snap.Error = err.Error()
 	switch {
+	case errors.Is(err, errNoKey) && c.Problem != "":
+		c.snap.Hint = c.Problem + " Repair it, or set OMLXTOP_API_KEY to oMLX's main API key."
 	case errors.Is(err, errNoKey):
 		c.snap.Hint = "Set OMLXTOP_API_KEY to oMLX's main API key to see live requests."
 	default:
@@ -296,6 +375,9 @@ func (c *Client) down(err error) {
 	if errors.Is(err, errNotOMLX) {
 		c.snap.Hint = "Name oMLX's own address with --url http://host:port."
 	}
+	if c.Problem != "" {
+		c.snap.Hint = c.Problem + " " + c.snap.Hint
+	}
 }
 
 func (c *Client) copy() Snapshot {
@@ -303,20 +385,36 @@ func (c *Client) copy() Snapshot {
 	return s
 }
 
-// Run polls until ctx ends and hands each picture to out.
+// Run polls until ctx ends and hands each picture to out. The slower pages are
+// read on the side, so that they never hold up the live one.
 func (c *Client) Run(ctx context.Context, every time.Duration, out func(Snapshot)) {
 	t := time.NewTimer(0)
 	defer t.Stop()
+	slow, fetching := make(chan slowPages, 1), false
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case p := <-slow:
+			fetching = false
+			if c.snap.Access == Full {
+				c.apply(p)
+				out(c.copy())
+			}
+			continue
 		case <-t.C:
 		}
-		s := c.Poll(ctx)
+		full := c.pollLive(ctx)
 		if ctx.Err() != nil {
 			return
 		}
+		if full && !fetching {
+			if w, any := c.wanted(); any {
+				fetching = true
+				go func() { slow <- c.fetch(ctx, w) }()
+			}
+		}
+		s := c.copy()
 		out(s)
 		wait := every
 		if s.Access == Down {
