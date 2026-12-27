@@ -1,0 +1,64 @@
+# Makes a release from a tag such as v0.1.0.
+#
+# To have it signed and notarized, set these repository secrets. Without them
+# the release is still made, and its notes say that it isn't signed.
+#   MAC_CERT_P12        a "Developer ID Application" certificate, as base64
+#   MAC_CERT_PASSWORD   the password of that file
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   for notarytool
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-latest
+    env:
+      SIGNED: ${{ secrets.MAC_CERT_P12 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Get the certificate ready
+        if: env.SIGNED == 'true'
+        env:
+          CERT: ${{ secrets.MAC_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/sign.keychain-db"
+          pass=$(uuidgen)
+          printf '%s' "$CERT" | base64 --decode >"$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -k "$keychain" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          id=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ {print $2; exit}')
+          test -n "$id"
+          echo "SIGN_IDENTITY=$id" >>"$GITHUB_ENV"
+      - run: scripts/build.sh "${GITHUB_REF_NAME#v}"
+      - name: Notarize
+        if: env.SIGNED == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          xcrun notarytool submit dist/*.zip --wait --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" | tee "$RUNNER_TEMP/notary.txt"
+          grep -q 'status: Accepted' "$RUNNER_TEMP/notary.txt"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="Signed and notarized."
+          if [ "$SIGNED" != true ]; then
+            notes="This build isn't signed. After unpacking, run: xattr -d com.apple.quarantine omlxtop"
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/*.zip --verify-tag --generate-notes --notes "$notes"
