@@ -29,6 +29,7 @@ type Target struct {
 	// Problem says what is wrong with oMLX's settings file, else it's empty. It
 	// never holds anything from the file.
 	Problem string
+	LogFile string // oMLX's log, when it's on this computer
 	rootCA  *x509.CertPool
 }
 
@@ -63,17 +64,22 @@ type settingsFile struct {
 	TLS struct {
 		Enabled bool `json:"enabled"`
 	} `json:"tls"`
+	Logging struct {
+		Dir string `json:"log_dir"`
+	} `json:"logging"`
+}
+
+func expandHome(p string, env Env) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		return filepath.Join(env.Home, strings.TrimPrefix(p, "~"))
+	}
+	return p
 }
 
 // BasePath finds oMLX's folder the way oMLX does: OMLX_BASE_PATH, then the note
 // that the Mac app leaves when the folder was moved, then ~/.omlx.
 func BasePath(env Env) string {
-	expand := func(p string) string {
-		if p == "~" || strings.HasPrefix(p, "~/") {
-			return filepath.Join(env.Home, strings.TrimPrefix(p, "~"))
-		}
-		return p
-	}
+	expand := func(p string) string { return expandHome(p, env) }
 	if p := env.Getenv("OMLX_BASE_PATH"); p != "" {
 		return expand(p)
 	}
@@ -93,6 +99,7 @@ func BasePath(env Env) string {
 // come from OMLXTOP_API_KEY or OMLX_API_KEY.
 func Discover(flagURL string, env Env) (Target, error) {
 	t := Target{Base: BasePath(env)}
+	expand := func(p string) string { return expandHome(p, env) }
 	var s settingsFile
 	path := filepath.Join(t.Base, "settings.json")
 	raw, err := os.ReadFile(path)
@@ -146,6 +153,13 @@ func Discover(flagURL string, env Env) (Target, error) {
 	}
 	t.Local = isLocal(u.Hostname())
 	t.Own = t.Local && u.Port() == fmt.Sprint(port)
+	if t.Own {
+		dir := filepath.Join(t.Base, "logs")
+		if s.Logging.Dir != "" {
+			dir = expand(s.Logging.Dir)
+		}
+		t.LogFile = filepath.Join(dir, "server.log")
+	}
 
 	switch {
 	case env.Getenv("OMLXTOP_API_KEY") != "":

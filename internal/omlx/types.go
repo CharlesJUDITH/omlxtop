@@ -174,6 +174,63 @@ type Cache struct {
 	DiskBytes int64 `json:"total_size_bytes"`
 	DiskMax   int64 `json:"disk_max_bytes"`
 	DiskFiles int64 `json:"total_num_files"`
+	// DiskGone says that the folder for the SSD cache can't be used.
+	DiskGone bool         `json:"ssd_cache_unavailable"`
+	Models   []ModelCache `json:"models"`
+}
+
+// ModelCache is what the prompt cache did for one loaded model since it was
+// loaded. It counts in blocks, pieces of a prompt of a fixed size. A counter that
+// this oMLX doesn't have is nil.
+type ModelCache struct {
+	ID         string `json:"id"`
+	BlockSize  int64  `json:"block_size"`
+	HotBytes   int64  `json:"hot_cache_size_bytes"`
+	DiskBytes  int64  `json:"total_size_bytes"`
+	Hits       *int64 `json:"hits"`
+	Misses     *int64 `json:"misses"`
+	HotHits    *int64 `json:"hot_cache_hits"`
+	Saves      *int64 `json:"saves"`
+	Evictions  *int64 `json:"evictions"`
+	HotEvicted *int64 `json:"hot_cache_evictions"`
+	Errors     *int64 `json:"errors"`
+	Dropped    *int64 `json:"ssd_write_drops"`
+}
+
+// Usage is GET /admin/api/usage, the hourly record oMLX keeps.
+type Usage struct {
+	Start   string       `json:"start"` // with the server's offset from UTC
+	Enabled bool         `json:"enabled"`
+	Totals  UsageSum     `json:"totals"`
+	Models  []UsageModel `json:"models"`
+	Heatmap []struct {
+		Date   string  `json:"date"`
+		Tokens []int64 `json:"tokens"` // one for each hour
+	} `json:"heatmap"`
+	Daily []UsageDay `json:"daily"`
+}
+
+// UsageSum adds up requests. The speeds are nil without any.
+type UsageSum struct {
+	Requests     int64    `json:"requests"`
+	PromptTokens int64    `json:"prompt_tokens"`
+	OutputTokens int64    `json:"completion_tokens"`
+	CachedTokens int64    `json:"cached_tokens"`
+	Tokens       int64    `json:"total_tokens"`
+	CacheShare   float64  `json:"cache_efficiency"` // of 1
+	WriteTPS     *float64 `json:"generation_tps"`
+	ReadTPS      *float64 `json:"prefill_tps"`
+	AvgSeconds   *float64 `json:"average_request_seconds"`
+}
+
+// UsageModel and UsageDay are the sums of one model and of one day.
+type UsageModel struct {
+	ID string `json:"model_id"`
+	UsageSum
+}
+type UsageDay struct {
+	Date string `json:"date"`
+	UsageSum
 }
 
 // ModelInfo is one row of GET /v1/models/status.
@@ -207,4 +264,13 @@ type Snapshot struct {
 	AllTime  *Stats
 	Models   []ModelInfo
 	PerModel map[string]Stats
+	Week     *Usage // the last 7 days
+	Month    *Usage // the last 30
+
+	// Events are the newest from oMLX's log, oldest first. EventsSeen counts all
+	// there ever were, so that whoever looks can tell which are new.
+	Events     []Event
+	EventsSeen int
+	LogRead    bool   // the log could be read the last time
+	LogProblem string // else why not, empty before the first try
 }

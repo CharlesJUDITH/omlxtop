@@ -33,13 +33,15 @@ type Client struct {
 	snap       Snapshot
 	next       map[string]time.Time
 	loadedSet  string
-	noActivity time.Time // this oMLX had no /admin/api/activity, so use the stats until then
-	keyPause   time.Time // after a refused key, wait before sending it again
+	noActivity time.Time  // this oMLX had no /admin/api/activity, so use the stats until then
+	log        *logReader // only fetch touches it
+	keyPause   time.Time  // after a refused key, wait before sending it again
 }
 
 // NewClient makes a client for t.
 func NewClient(t Target) *Client {
 	return &Client{Target: t, http: newHTTPClient(t), now: time.Now,
+		log:  &logReader{path: t.LogFile, loc: time.Local},
 		next: map[string]time.Time{}, snap: Snapshot{URL: t.URL, PerModel: map[string]Stats{}}}
 }
 
@@ -116,10 +118,8 @@ func (c *Client) due(what string, every time.Duration) bool {
 // Poll reads whatever is due and returns the newest picture. Activity is read on
 // every call. The heavier pages have a slower rhythm of their own.
 func (c *Client) Poll(ctx context.Context) Snapshot {
-	if c.pollLive(ctx) {
-		if w, any := c.wanted(); any {
-			c.apply(c.fetch(ctx, w))
-		}
+	if w, any := c.wanted(c.pollLive(ctx)); any {
+		c.apply(c.fetch(ctx, w))
 	}
 	return c.copy()
 }
@@ -224,8 +224,9 @@ func (c *Client) setActivity(a *Activity, start time.Time) {
 
 // wants names the slower pages that are due.
 type wants struct {
-	stats, status, models, allTime, perModel bool
-	loaded                                   []string // the models to ask about for perModel
+	stats, status, models, allTime, perModel, usage, log bool
+
+	loaded []string // the models to ask about for perModel
 }
 
 // slowPages holds what came back. A page that failed is nil, and the last good
@@ -235,20 +236,36 @@ type slowPages struct {
 	status         *Status
 	models         []ModelInfo
 	perModel       map[string]Stats
+	week, month    *Usage
+	events         []Event
+	logTried       bool
+	logErr         error
 }
 
-func (c *Client) wanted() (w wants, any bool) {
+// wanted says what is due. When the server is gone or closed to us, that is only
+// the log, if it's a file here. It may tell why.
+func (c *Client) wanted(full bool) (w wants, any bool) {
+	if !full {
+		w.log = c.LogFile != "" && c.due("log", 2*time.Second)
+		return w, w.log
+	}
 	w.stats = c.due("stats", 2*time.Second)
 	w.status = c.due("status", time.Minute)
 	w.models = c.due("models", 15*time.Second)
 	w.allTime = c.due("alltime", 30*time.Second)
 	w.perModel = c.due("permodel", 15*time.Second)
+	w.usage = c.due("usage", time.Minute)
+	every := 2 * time.Second
+	if c.LogFile == "" {
+		every = 5 * time.Second // the server reads the whole file for each answer
+	}
+	w.log = c.due("log", every)
 	if w.perModel {
 		for _, m := range c.snap.Activity.Models[:min(8, len(c.snap.Activity.Models))] {
 			w.loaded = append(w.loaded, m.ID)
 		}
 	}
-	return w, w.stats || w.status || w.models || w.allTime || w.perModel
+	return w, w.stats || w.status || w.models || w.allTime || w.perModel || w.usage || w.log
 }
 
 // fetch reads the slower pages. Run calls it on the side, so it must leave
@@ -285,10 +302,56 @@ func (c *Client) fetch(ctx context.Context, w wants) (p slowPages) {
 			}
 		}
 	}
+	if w.usage {
+		p.week, p.month = c.fetchUsage(ctx, "7d"), c.fetchUsage(ctx, "30d")
+		// The log writes the time of the server's own zone.
+		if p.week != nil && c.LogFile == "" {
+			if t, err := time.Parse(time.RFC3339, p.week.Start); err == nil {
+				c.log.loc = t.Location()
+			}
+		}
+	}
+	if w.log {
+		p.logTried = true
+		if c.LogFile != "" {
+			p.events, p.logErr = c.log.readFile()
+		} else {
+			p.events, p.logErr = c.log.readServer(ctx, c)
+		}
+	}
 	return p
 }
 
+func (c *Client) fetchUsage(ctx context.Context, days string) *Usage {
+	var u Usage
+	if c.get(ctx, "/admin/api/usage?include_details=true&range="+days, true, &u) != nil {
+		return nil
+	}
+	return &u
+}
+
 func (c *Client) apply(p slowPages) {
+	if p.logTried {
+		c.snap.LogRead, c.snap.LogProblem = p.logErr == nil, ""
+		if p.logErr != nil {
+			c.snap.LogProblem = p.logErr.Error()
+		}
+		if len(p.events) > 0 {
+			// A new list each time, since others still look at the old one.
+			all := append(append([]Event(nil), c.snap.Events...), p.events...)
+			c.snap.Events = all[max(0, len(all)-keepLog):]
+			c.snap.EventsSeen += len(p.events)
+		}
+	}
+	if c.snap.Access != Full && c.snap.Access != Basic {
+		return
+	}
+	if p.week != nil {
+		c.snap.Week = p.week
+	}
+	if p.month != nil {
+		c.snap.Month = p.month
+	}
 	if p.stats != nil {
 		c.snap.Stats = p.stats
 	}
@@ -397,10 +460,11 @@ func (c *Client) Run(ctx context.Context, every time.Duration, out func(Snapshot
 			return
 		case p := <-slow:
 			fetching = false
-			if c.snap.Access == Full {
-				c.apply(p)
-				out(c.copy())
+			if c.snap.Access != Full {
+				p = slowPages{events: p.events, logTried: p.logTried, logErr: p.logErr}
 			}
+			c.apply(p)
+			out(c.copy())
 			continue
 		case <-t.C:
 		}
@@ -408,8 +472,8 @@ func (c *Client) Run(ctx context.Context, every time.Duration, out func(Snapshot
 		if ctx.Err() != nil {
 			return
 		}
-		if full && !fetching {
-			if w, any := c.wanted(); any {
+		if !fetching {
+			if w, any := c.wanted(full); any {
 				fetching = true
 				go func() { slow <- c.fetch(ctx, w) }()
 			}
